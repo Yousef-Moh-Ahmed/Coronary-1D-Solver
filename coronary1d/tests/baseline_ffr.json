@@ -1,0 +1,230 @@
+{
+  "_meta": {
+    "flow_exponent": 2.7,
+    "generated": "2026-12-03",
+    "note": "hyperemia-only run; FFR is unaffected by whether rest also ran",
+    "numpy": "2.5.1",
+    "params": "coronary1d.Params defaults otherwise",
+    "python": "3.14.6",
+    "q_total_m3_s": 6.05e-06
+  },
+  "trees": {
+    "tree_1": {
+      "converged": true,
+      "cycles": 3,
+      "ffr_distal": {
+        "LAD": 0.999214,
+        "LAD_b1": 0.967046,
+        "LAD_b2": 1.006452,
+        "LAD_b2_d1": 0.971439,
+        "LCx": 0.994339,
+        "LCx_b1": 0.958693,
+        "LCx_b2": 0.992408,
+        "LCx_b2_d1": 0.960226,
+        "RCA": 0.991337,
+        "RCA_b1": 0.96899,
+        "RCA_b1_d1": 0.927069,
+        "RCA_b2": 0.90154
+      },
+      "ffr_min": {
+        "LAD": 0.997777,
+        "LAD_b1": 0.967046,
+        "LAD_b2": 1.006189,
+        "LAD_b2_d1": 0.971439,
+        "LCx": 0.994339,
+        "LCx_b1": 0.958693,
+        "LCx_b2": 0.991718,
+        "LCx_b2_d1": 0.960226,
+        "RCA": 0.990997,
+        "RCA_b1": 0.96899,
+        "RCA_b1_d1": 0.927069,
+        "RCA_b2": 0.90154
+      },
+      "noise_max_mmhg": 0.0004,
+      "noise_vessel": "RCA_b1_d1",
+      "pa_mean_mmhg": 90.556
+    },
+    "tree_10": {
+      "converged": true,
+      "cycles": 3,
+      "ffr_distal": {
+        "LAD": 0.995469,
+        "LAD_b1": 0.986641,
+        "LAD_b1_d1": 0.934752,
+        "LAD_b2": 0.976852,
+        "LCx": 0.991069,
+        "LCx_b1": 0.980569,
+        "LCx_b2": 0.386011,
+        "RCA": 0.997682,
+        "RCA_b1": 0.436193,
+        "RCA_b2": 0.949592
+      },
+      "ffr_min": {
+        "LAD": 0.995469,
+        "LAD_b1": 0.986641,
+        "LAD_b1_d1": 0.88923,
+        "LAD_b2": 0.976852,
+        "LCx": 0.991069,
+        "LCx_b1": 0.967706,
+        "LCx_b2": 0.383957,
+        "RCA": 0.997682,
+        "RCA_b1": 0.436193,
+        "RCA_b2": 0.949592
+      },
+      "noise_max_mmhg": 0.0026,
+      "noise_vessel": "LAD_b1_d1",
+      "pa_mean_mmhg": 90.556
+    },
+    "tree_2": {
+      "converged": true,
+      "cycles": 3,
+      "ffr_distal": {
+        "LAD": 0.991903,
+        "LAD_b1": 0.986675,
+        "LAD_b2": 0.982645,
+        "LCx": 0.998594,
+        "LCx_b1": 0.988506,
+        "LCx_b2": 0.990911,
+        "LCx_b2_d1": 0.974027,
+        "RCA": 0.99727,
+        "RCA_b1": 0.90056,
+        "RCA_b2": 0.985589
+      },
+      "ffr_min": {
+        "LAD": 0.991903,
+        "LAD_b1": 0.98434,
+        "LAD_b2": 0.982645,
+        "LCx": 0.998078,
+        "LCx_b1": 0.988015,
+        "LCx_b2": 0.990911,
+        "LCx_b2_d1": 0.973898,
+        "RCA": 0.996898,
+        "RCA_b1": 0.90056,
+        "RCA_b2": 0.985589
+      },
+      "noise_max_mmhg": 0.0004,
+      "noise_vessel": "LCx_b2_d1",
+      "pa_mean_mmhg": 90.556
+    },
+    "tree_3": {
+      "converged": true,
+      "cycles": 3,
+      "ffr_distal": {
+        "LAD": 0.996861,
+        "LAD_b1": 0.52217,
+        "LAD_b2": 0.969348,
+        "LCx": 0.986041,
+        "LCx_b1": 0.748815,
+        "LCx_b2": 0.746792,
+        "RCA": 0.979649,
+        "RCA_b1": 0.956152,
+        "RCA_b2": 0.976513
+      },
+      "ffr_min": {
+        "LAD": 0.990927,
+        "LAD_b1": 0.518322,
+        "LAD_b2": 0.969348,
+        "LCx": 0.986041,
+        "LCx_b1": 0.748815,
+        "LCx_b2": 0.746792,
+        "RCA": 0.979649,
+        "RCA_b1": 0.952645,
+        "RCA_b2": 0.875175
+      },
+      "noise_max_mmhg": 0.1683,
+      "noise_vessel": "RCA_b2",
+      "pa_mean_mmhg": 90.556
+    },
+    "tree_44": {
+      "converged": true,
+      "cycles": 3,
+      "ffr_distal": {
+        "LAD": 0.996017,
+        "LAD_b1": 0.952713,
+        "LAD_b2": 0.979124,
+        "LCx": 0.998377,
+        "LCx_b1": 0.998541,
+        "LCx_b1_d1": 0.978782,
+        "LCx_b2": 0.988903,
+        "RCA": 0.992822,
+        "RCA_b1": 0.974633,
+        "RCA_b2": 0.83054
+      },
+      "ffr_min": {
+        "LAD": 0.996017,
+        "LAD_b1": 0.952713,
+        "LAD_b2": 0.979124,
+        "LCx": 0.997817,
+        "LCx_b1": 0.998541,
+        "LCx_b1_d1": 0.978782,
+        "LCx_b2": 0.988524,
+        "RCA": 0.992822,
+        "RCA_b1": 0.974633,
+        "RCA_b2": 0.829793
+      },
+      "noise_max_mmhg": 0.0007,
+      "noise_vessel": "RCA_b1",
+      "pa_mean_mmhg": 90.556
+    },
+    "tree_5": {
+      "converged": true,
+      "cycles": 3,
+      "ffr_distal": {
+        "LAD": 0.990656,
+        "LAD_b1": 0.977526,
+        "LAD_b2": 0.978603,
+        "LCx": 0.998249,
+        "LCx_b1": 1.000269,
+        "LCx_b1_d1": 0.971478,
+        "LCx_b2": 0.872732,
+        "RCA": 0.996441,
+        "RCA_b1": 0.846424,
+        "RCA_b2": 0.968974
+      },
+      "ffr_min": {
+        "LAD": 0.990656,
+        "LAD_b1": 0.977526,
+        "LAD_b2": 0.978261,
+        "LCx": 0.997635,
+        "LCx_b1": 1.000054,
+        "LCx_b1_d1": 0.971478,
+        "LCx_b2": 0.872732,
+        "RCA": 0.996373,
+        "RCA_b1": 0.846424,
+        "RCA_b2": 0.968974
+      },
+      "noise_max_mmhg": 0.0003,
+      "noise_vessel": "LCx_b1_d1",
+      "pa_mean_mmhg": 90.556
+    },
+    "tree_9": {
+      "converged": true,
+      "cycles": 3,
+      "ffr_distal": {
+        "LAD": 0.994147,
+        "LAD_b1": 0.392107,
+        "LAD_b2": 0.992461,
+        "LCx": 0.997516,
+        "LCx_b1": 0.990982,
+        "LCx_b2": 0.520231,
+        "RCA": 0.997833,
+        "RCA_b1": 0.548933,
+        "RCA_b2": 0.968737
+      },
+      "ffr_min": {
+        "LAD": 0.994147,
+        "LAD_b1": 0.392107,
+        "LAD_b2": 0.987294,
+        "LCx": 0.997516,
+        "LCx_b1": 0.989118,
+        "LCx_b2": 0.520231,
+        "RCA": 0.997833,
+        "RCA_b1": 0.548933,
+        "RCA_b2": 0.968737
+      },
+      "noise_max_mmhg": 0.0006,
+      "noise_vessel": "RCA_b2",
+      "pa_mean_mmhg": 90.556
+    }
+  }
+}

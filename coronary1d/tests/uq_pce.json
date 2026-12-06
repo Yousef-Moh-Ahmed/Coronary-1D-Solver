@@ -1,0 +1,42 @@
+{
+ "inputs": [
+  {
+   "name": "throat_scale",
+   "low": 0.9,
+   "high": 1.1
+  },
+  {
+   "name": "hyperemia_factor",
+   "low": 0.2,
+   "high": 0.3
+  },
+  {
+   "name": "kt",
+   "low": 1.0,
+   "high": 2.0
+  },
+  {
+   "name": "flow_exponent",
+   "low": 2.333,
+   "high": 3.0
+  }
+ ],
+ "target": "RCA_b2",
+ "order": 2,
+ "samples": 40,
+ "mean": 0.8373268281806431,
+ "std": 0.04546986619998337,
+ "r2": 0.9999335958567491,
+ "sobol_main": {
+  "throat_scale": 0.47038170501153787,
+  "hyperemia_factor": 0.312668111471518,
+  "kt": 0.1926674809634325,
+  "flow_exponent": 0.013007426699445497
+ },
+ "sobol_total": {
+  "throat_scale": 0.47952108208584826,
+  "hyperemia_factor": 0.3199999215241047,
+  "kt": 0.19836912745348814,
+  "flow_exponent": 0.013385144790624566
+ }
+}

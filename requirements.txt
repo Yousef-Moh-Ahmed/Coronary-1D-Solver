@@ -1,0 +1,20 @@
+# Solver core (coronary1d/ package, run_ffr.py, tests)
+numpy
+matplotlib
+pytest
+
+# STL -> centerline -> tree pipeline (tools/stl_to_tree.py, tree_to_stl.py, roundtrip_*)
+scipy
+trimesh
+rtree            # REQUIRED with trimesh: without it ~85% of cross-sections fail silently
+networkx
+scikit-image
+shapely
+
+# Real-anatomy / 3D comparison (tools/vmr_*.py, compare_3d.py, ../coronary1d_rs/sv_waveforms.py)
+vtk
+
+# Optional
+pypdf            # tools/extract_pdf.py
+tkinterdnd2      # drag-and-drop in stl_viewer.py (the Open... button works without it)
+# pysvzerod      # only for tools/crosscheck_svzerod.py

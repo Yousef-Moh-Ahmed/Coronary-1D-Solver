@@ -1,0 +1,10 @@
+# data files: store byte-exact, never convert line endings
+*.stl    binary
+*.vtp    binary
+*.vtu    binary
+*.dat    -text
+*.flow   -text
+*.svpre  -text
+*.inp    -text
+*.png    binary
+*.pdf    binary

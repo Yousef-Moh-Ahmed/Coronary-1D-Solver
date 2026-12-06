@@ -1,0 +1,25 @@
+# build / caches
+coronary1d_rs/target/
+__pycache__/
+.pytest_cache/
+.venv/
+*.pyc
+
+# scratch solver I/O written by bridge.run_native on every call
+coronary1d_rs/_in_*.json
+coronary1d_rs/_out_*.json
+
+# copyrighted papers: see docs/papers/REFERENCES.md
+docs/papers/*.pdf
+
+# large downloads, re-fetchable with tools/fetch_vmr.py (see DATA.md);
+# keep only the trimmed 0069 boundary-condition bundle
+coronary1d/vmr/*
+!coronary1d/vmr/0069_H_CORO_KD/
+coronary1d/vmr/*.zip
+coronary1d/vmr/*_results/
+
+# sweep / A-B scratch
+coronary1d/stl/_sweep/
+coronary1d/trees/_sweep/
+coronary1d/results/
