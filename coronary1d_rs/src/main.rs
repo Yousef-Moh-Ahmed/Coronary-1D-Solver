@@ -100,6 +100,15 @@ struct Input {
     /// resolves everything a plot can show.
     #[serde(default = "default_wave_samples")]
     wave_samples: usize,
+    /// Nodes whose pressure, flow and area are recorded over the last cycle (same
+    /// decimation as the other waveforms). For comparing waveforms ALONG vessels against
+    /// a 3D result, not just at the outlets. Empty => nothing extra recorded.
+    #[serde(default)]
+    probe_nodes: Vec<usize>,
+    /// Add the source terms (friction, taper, stiffness gradient) integrated along the
+    /// outgoing characteristic feeding each segment end. Mirrors Solver._wsrc.
+    #[serde(default)]
+    char_source: bool,
     /// Apply the 3-point filter in flux form with zero flux at the pinned segment ends,
     /// so it cannot leak mass. See `interior()`.
     #[serde(default)]
@@ -149,6 +158,10 @@ struct Output {
     wave_qin: Vec<Vec<f64>>,
     wave_qout: Vec<Vec<f64>>,
     wave_pout: Vec<Vec<f64>>,
+    /// [probe][sample]: pressure (Pa), flow (m^3/s), area (m^2) at `probe_nodes`.
+    probe_p: Vec<Vec<f64>>,
+    probe_q: Vec<Vec<f64>>,
+    probe_a: Vec<Vec<f64>>,
 }
 
 struct Solver {
@@ -379,6 +392,11 @@ impl Solver {
             let wfm = um + 4.0 * (cm - p.c0[em]);
             let th = ((ue + ce) * dt / p.dxn[e]).clamp(0.0, 1.0);
             self.wfl[s] = wfe + th * (wfm - wfe);
+            if p.char_source {
+                let se = wsrc(p, e, ue, self.a[e], ce, 1.0);
+                let sm = wsrc(p, em, um, self.a[em], cm, 1.0);
+                self.wfl[s] += dt * (se + th * (sm - se));
+            }
 
             let f = p.first[s];
             let uf = self.q[f] / self.a[f];
@@ -390,8 +408,22 @@ impl Solver {
             let wbp = up - 4.0 * (cp - p.c0[fp]);
             let th = (-(uf - cf) * dt / p.dxn[f]).clamp(0.0, 1.0);
             self.wbf[s] = wb + th * (wbp - wb);
+            if p.char_source {
+                let sf = wsrc(p, f, uf, self.a[f], cf, -1.0);
+                let sp = wsrc(p, fp, up, self.a[fp], cp, -1.0);
+                self.wbf[s] += dt * (sf + th * (sp - sf));
+            }
         }
     }
+}
+
+/// dW/dt along u + sg*c for W = u + sg*4(c - c0); see coronary1d Solver._wsrc.
+fn wsrc(p: &Input, i: usize, u: f64, a: f64, c: f64, sg: f64) -> f64 {
+    let c0 = p.c0[i];
+    -p.kr * u / a + p.beta[i] * p.da0[i] / (2.0 * p.rho * p.sa0[i])
+        - (a.sqrt() - p.sa0[i]) * p.dbeta[i] / p.rho
+        + sg * 4.0 * (u + sg * c)
+            * ((c - c0) * p.dbeta[i] / (2.0 * p.beta[i]) - c0 * p.da0[i] / (4.0 * p.a0[i]))
 }
 
 type Sten = Option<(f64, f64, f64, f64)>; // kv, kt, l, qold
@@ -585,6 +617,10 @@ fn main() {
     let mut w_qin: Vec<Vec<f64>> = vec![Vec::new(); nroot];
     let mut w_qout: Vec<Vec<f64>> = vec![Vec::new(); nterm];
     let mut w_pout: Vec<Vec<f64>> = vec![Vec::new(); nterm];
+    let nprobe = sv.inp.probe_nodes.len();
+    let mut pr_p: Vec<Vec<f64>> = vec![Vec::new(); nprobe];
+    let mut pr_q: Vec<Vec<f64>> = vec![Vec::new(); nprobe];
+    let mut pr_a: Vec<Vec<f64>> = vec![Vec::new(); nprobe];
 
     'cycles: for cyc in 0..max_cycles {
         psum.iter_mut().for_each(|v| *v = 0.0);
@@ -598,6 +634,9 @@ fn main() {
         w_pa.clear();
         w_qin.iter_mut().for_each(|v| v.clear());
         w_qout.iter_mut().for_each(|v| v.clear());
+        pr_p.iter_mut().for_each(|v| v.clear());
+        pr_q.iter_mut().for_each(|v| v.clear());
+        pr_a.iter_mut().for_each(|v| v.clear());
         w_pout.iter_mut().for_each(|v| v.clear());
         let cycle_t0 = t;
 
@@ -867,6 +906,11 @@ fn main() {
                     w_pout[ti]
                         .push(p_ref + sv.inp.beta[i] * (sv.a[i].sqrt() - sv.inp.sa0[i]));
                 }
+                for (pi, &i) in sv.inp.probe_nodes.iter().enumerate() {
+                    pr_p[pi].push(p_ref + sv.inp.beta[i] * (sv.a[i].sqrt() - sv.inp.sa0[i]));
+                    pr_q[pi].push(sv.q[i]);
+                    pr_a[pi].push(sv.a[i]);
+                }
             }
         }
 
@@ -929,6 +973,9 @@ fn main() {
         wave_qin: w_qin,
         wave_qout: w_qout,
         wave_pout: w_pout,
+        probe_p: pr_p,
+        probe_q: pr_q,
+        probe_a: pr_a,
     };
     std::fs::write(&args[2], serde_json::to_string(&out).unwrap()).expect("cannot write output");
 }

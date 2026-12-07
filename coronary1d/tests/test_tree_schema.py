@@ -85,3 +85,39 @@ def test_rejects_cycle_with_a_root_present():
 def test_rejects_empty():
     with pytest.raises(ValueError, match="non-empty list"):
         validate_tree([])
+
+
+def test_lesions_clamped_together_are_merged_exactly():
+    """Two dips within `margin` of a vessel end are clamped onto one point; cutting
+    there left a 0.02 mm segment (dt 0.4 us, FFR 18146 on extracted VMR 0171). They
+    must become ONE lumped element with the same total viscous, inertial and expansion
+    coefficients (series elements with no tube between them)."""
+    import math
+    import numpy as np
+    from coronary1d import Params
+    from coronary1d.geometry import load_tree
+    from coronary1d.network import Network
+    x = np.linspace(0.0, 1.0, 201)
+    r = 0.1 * (1 - 0.35 * np.exp(-0.5 * ((x - 0.88) / 0.01) ** 2)
+               - 0.30 * np.exp(-0.5 * ((x - 0.95) / 0.01) ** 2))
+    tree = [dict(name="V", parent=None, length_cm=1.0, radius_profile_cm=r.tolist())]
+    import json, tempfile, os
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "t.json")
+        json.dump(tree, open(p, "w"))
+        par = Params()
+        v = load_tree(p, par)["V"]
+    assert len(v.stenoses) == 1
+    net = Network({"V": v}, par)
+    seg_len = [s.L for s in net.segs]
+    assert min(seg_len) > 0.25 * par.dx, seg_len
+
+    from coronary1d.geometry import Stenosis, _merge_close
+    kt = lambda s: ((s.r_ref / s.r_min) ** 2 - 1) ** 2 / (math.pi * s.r_ref ** 2) ** 2
+    a = Stenosis(0.010, 0.008, 0.011, 1.0e-3, 0.6e-3, 0.4, 1e9, 1e5)
+    b = Stenosis(0.0105, 0.0102, 0.012, 0.9e-3, 0.7e-3, 0.22, 2e9, 3e5)
+    (m,) = _merge_close([a, b], 1e-3)
+    assert math.isclose(kt(m), kt(a) + kt(b), rel_tol=1e-12)
+    assert (m.Iv, m.Ia) == (a.Iv + b.Iv, a.Ia + b.Ia)
+    far = Stenosis(0.02, b.x0, b.x1, b.r_ref, b.r_min, b.dr, b.Iv, b.Ia)
+    assert len(_merge_close([a, far], 1e-3)) == 2          # separated lesions stay apart

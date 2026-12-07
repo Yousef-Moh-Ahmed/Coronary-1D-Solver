@@ -55,6 +55,9 @@ pytest tests/test_analytic.py::test_steady_poiseuille_with_rcr   # a single chec
 | `tests/test_tree_schema.py` | `validate_tree` accepts all 17 committed trees and rejects malformed input |
 | `tests/test_jacobian.py` | `Solver._jn_jac` vs finite differences at stenosis (n=2) and bifurcation (n=3) junctions, both `junction_pressure` conventions. Builds junction states without time marching, so it runs in 0.05 s |
 | `tests/test_baseline.py` | per-tree FFR and numerical-ringing regression against the recorded baseline |
+| `tests/test_measured_numerics.py` | `params.MEASURED_GEOMETRY`: preset valid and off by default; zeta friction scales vessel resistance by (zeta+2)/4; steep-taper refinement adds cells not segments, and turns a +34% steady-flow error into agreement with the analytic value; `char_source` balances inlet/outlet flow (2.4% -> <0.2%); `pde_keep_ectasia` keeps an aneurysm's lumen but not a junction flare |
+| `tests/test_validate_3d.py` | the 3D harness itself on synthetic data: VTU section integration of a Poiseuille tube (flow, area, velocity, pressure), both clinical-CSV formats, waveform metrics, phase resampling; curved (sharp-rimmed) caps found by `sharp_rim_caps` |
+| `tests/test_stl_pipeline.py` | `stlprep` on synthetic RAS meshes (two trees; aorta + coronaries): loop classification, monotone `s`, positive radii, exact junction node/coordinate matching, loop↔boundary tags, solver export loads into `Network`, anatomical names + invariants, LPS ≡ RAS, unoriented → topological names, ambiguous frame → names withheld, LAD throat within 10% of truth; CLOSED meshes (rounded ends, flat caps) opened automatically; aneurysm-aware reference; committed VMR/rca44 meshes; stray medial vertices never taken as path seeds; lumen orientation right for either winding 400 mm from the origin; an ectatic run longer than 3 median radii is kept (aneurysm), a short one refilled (flare); an AORTIC-calibre inlet with no aortic outlet (closed root bulb cut once) is cut at the ostium. Marker `stlprep`, ~2 min |
 
 These compare against **algebra**, not against a previous run — the point is to catch a
 wrong discretisation, not merely a changed one. **Do not loosen a tolerance to make a
@@ -150,6 +153,149 @@ Two non-negotiables there, both measured rather than assumed:
 Round-trip accuracy on the RCA subtree of tree_44: **max |ΔFFR| 0.040**, residual
 dominated by the throat reading +9% high at 0.15 mm voxels.
 
+**Second extractor: `stlprep/` (Voronoi + Eikonal, no voxels), any STL, capped or open.**
+Same algorithm as VMTK's centerlines, written on scipy because `vtkvmtk` has no pip
+build: Delaunay circumcentres inside the lumen = medial axis with inscribed-sphere
+radii; Dijkstra on `ds/R` = the discrete Eikonal minimal path; paths merged where they
+run inside each other's tube, split where they leave it, junctions snapped to one node.
+It also **names** the branches (LM/LAD/LCx/RCA, D/OM/AM, PDA, dominance) in RAS or LPS,
+and refuses to guess in an unoriented frame.
+```
+python tools/preprocess_stl.py scan.stl --units mm --out-dir trees/       # RAS default
+python tools/preprocess_stl.py scan.stl --units mm --coord-system LPS --out-dir trees/
+python -m stlprep.synthetic --aorta --out stl/synth_aorta.stl             # test mesh
+```
+Writes `<stem>.json` (solver tree, with `_args` provenance), `<stem>_graph.json`
+(nodes, edges, loops, the evidence behind each naming decision) and
+`<stem>_centerlines.vtp` (ParaView: colour by `Name`). It is the viewer's default.
+- **Closed ends are opened automatically** (`stlprep/capping.py`, `--no-auto-open` to
+  skip). Pass 1 deletes *flat caps*: near-coplanar patches grown from a seed face,
+  accepted only as a round disc with a sharp rim (median >=65 deg, 10th pct >=40) --
+  the rim test is what stops marching-cubes staircases (45/54.7 deg) being taken for
+  caps; rca44 has hundreds of such patches. Pass 2 cuts *rounded / pointed ends*: local
+  maxima of surface geodesic distance, accepted only if the geodesic iso-contour rings
+  behind them settle into ONE closed, round, constant-radius tube; cut there with a
+  plane. Every committed `stl/*.stl` is capped and all of them now extract: vmr0069
+  gives exactly its 7 SimVascular caps, rca44 its 3 true ends, synthetic trees 10/10.
+  Candidates on the rim of a rounded end walk into the same tube and are deduped by
+  axis (`_same_tube`); ends already open count as found.
+- **Round trip from a CAPPED STL** (rca44, auto-opened, refine on): throat 0.979/0.979
+  mm, **max |dFFR| 0.0225** vs truth (the voxel extractor: 0.040).
+- **The healthy reference ignores aneurysms** (`topology.ectatic_mask`): samples >=1.5x
+  the vessel's Theil-Sen median trend, grown over the whole bulge down to 1.05x, are
+  left out of the upper-envelope fit. VMR 0069 is Kawasaki: anchored on 2-4 mm
+  aneurysms, the reference made the vessels' own 0.6-1 mm calibre into 66-82% lesions,
+  an 80x LAD area taper, and an unstable solve (area negative at 0.3 s).
+  A sample is flagged only if it is also >= the vessel's median calibre, or >= 1.5x
+  the LOCAL median (+-15 mm, the clinical "adjacent normal segment"): on VMR 0172 a
+  steep aneurysm outflow (LAD_prox 2.7 -> 1.1 mm) tilted the trend so far that the
+  NORMAL distal lumen was flagged instead of the aneurysm, the reference kept the
+  aneurysm, and the outflow became a 32% "lesion" (FFR 0.754 vs 3D 0.970).
+- **Lumen orientation comes from the wall's own boundary edges**
+  (`centerline._outward_sign`). It used to orient the closing fans from the cap normal,
+  got all of them backwards on the VMR 3D surfaces (~400 mm from the origin), and
+  decided the sign by chance: right on 0069/0171, wrong on 0172, whose medial axis was
+  then built OUTSIDE the lumen (a 22 mm "diagonal"). Now the closed volume equals
+  trimesh's to <0.1% on all three. Path seeds are taken in the main medial component
+  (0172 had 3386 components, mostly stray single vertices next to its caps).
+- **Reference is local** (`topology.local_reference`): min(global exponential fit,
+  85th percentile within +-15 mm). One curve over a 121 mm LAD_dist made its stepwise
+  taper a 74 mm "30% lesion". Focal lesions shorter than ~30 mm still see healthy
+  lumen on both sides; longer diffuse disease is absorbed (known cost).
+- **Mostly unsliceable vessels use R_MIS** (`Config.min_slice_fraction` 0.25). LM on
+  svCoronaryNormal had 6% of its slices measurable; the other 94% was refill
+  extrapolation (3.9 -> 2.1 mm) where R_MIS reads 2.4-2.5 mm.
+- **Curvature and twist do not make lesions** -- tested, not assumed
+  (`test_curved_or_twisted_healthy_vessel_has_no_lesion`): constant-radius tubes in a
+  U-turn at bend radius 1.3r, a 90 deg bend at 2r, a twisted helix and an S-curve,
+  from closed meshes, all read 1.50-1.52 mm for 1.50 and zero solver lesions. The ~24
+  lesions on svCoronaryNormal sit at bend radii 8-50 r; they are its real +-25% lumen
+  wobble (see `sten_min_dr` in `params.py`), with exit wall angles 0-13 deg against
+  35 deg for rca44's true 53% stenosis. A shape-weighted expansion loss (`kt_fun`)
+  would separate them but needs 3D calibration the repo does not have.
+- **What made svCoronaryNormal read diseased is mostly FLOW**, not geometry: the UI
+  driver gives 0.55 mL/s per terminal regardless of calibre. Rest flow from root
+  calibre (van der Giessen 2011, Q = 1.43 d^2.55 mL/min) on the same tree gives FFR
+  0.85-1.00, 0/16 at or below 0.80 (vs 0.79-1.00, 2/16). **But that premise was wrong:**
+  in 3D, VMR 0171 (normal-calibre coronaries, hyperemic FSI) reads FFR 0.73-0.96 with
+  9/18 vessels at or below 0.80, and its cap fluxes give 6.36 mL/s of coronary flow --
+  per-terminal gives 2.1x that, calibre 0.5x. **Calibre flow is now the viewer default**
+  ("flow from vessel size", `--flow-from-calibre`): it beat per-terminal on every
+  patient in `tools/validate_3d.py` predict mode (see PLAN.md §0 for the table), and
+  per-terminal flow made VMR 0172 diverge (below). Patient inputs: `--hr`, `--bp SYS/DIA`
+  (viewer: HR / BP boxes, `params.patient_params`); empty = 120/80 at 67 bpm.
+  **Calibre flow is ~0.70x the 3D flow** (median over 14 patients) but a global scale
+  was tried and REJECTED (`windkessel.CALIBRE_FLOW_SCALE` = 1.0, evidence beside it):
+  the per-patient need spans 0.55-2.34x, leave-one-out 1.43x made the cohort mean worse
+  and 6/16 vessels of the healthy svCoronaryNormal read <= 0.80.
+- **Outlets: coronary in the app** (`params.APP_OUTLET_MODEL`, `--outlet`): FFR identical
+  to RCR in predict mode on all 14 patients, outlet-flow waveforms better in all 27 runs.
+  `Params.outlet_model` stays 'rcr' (baselines).
+- **`sten_min_dr` stays 0.10**: 0.15 and 0.20 left the cohort median unchanged, worsened
+  0069 and rest, and made 0173 invalid.
+- **Extracted trees are solved with `params.MEASURED_GEOMETRY`** (solve_native.py,
+  solve_extracted.py, so the viewer too; `--legacy-numerics` turns it off): Gaussian
+  smoothing of the PDE radius (`pde_smooth_len` 2 mm; lesions are detected before it and
+  stay lumped), refinement of steep-taper segments (`taper_step` 0.1, see
+  `network._slope`), zeta=9 wall friction (`friction_zeta`), and the source terms
+  integrated along the characteristics that feed segment ends (`char_source`,
+  `Solver._wsrc`). With the 3D flows imposed: mean |FFR error| 0.125 -> 0.044 (0171),
+  0.088 -> 0.017 (0069), 0.020 (0172). Each piece's contribution and what was rejected
+  is in the comment above it in `params.py`. The `Params` defaults are unchanged.
+  **Known limit:** refining further moves 1D AWAY from 3D (converged 1D under-reads the
+  3D hyperemic drop by ~0.06); zeta and taper_step were chosen together -- re-measure
+  the pair on the whole cohort before changing either.
+- **A converged run is not necessarily a result** (`ffr.result_problems`): pressure
+  ratio < 0 or > 1.10 anywhere, or mass imbalance > 15%, and solve_native /
+  solve_extracted print RESULT INVALID, write `"valid": false`, exit 3; the viewer
+  refuses to colour it. VMR 0172 at 0.55 mL/s per terminal jumped at cycle 6 to FFR
+  -5.13..+4.68 and reported converged=True (it stays sane up to 0.50).
+- **Coarse meshes are split to 0.5 mm edges** after auto-open (`Config.max_edge_mm`):
+  the medial axis is built from surface vertices, and a 16.7k-face stenosed model
+  (1.3 mm edges) had no interior Delaunay centre in its throat ("outlet not
+  connected"). Splitting before auto-open lost a pointed end on vmr0250.
+- Mass imbalance on extracted trees was 12-19% with the preset (14-42% without): the
+  characteristics feeding each segment end were extrapolated as if the vessel were
+  uniform and frictionless. With `char_source` it is 2.5-5.7% (analytic mild taper:
+  2.44% -> 0.02%).
+- Solver radius is still **perpendicular-slice area**. The slicing, reference-fit and
+  refill functions live in `stlprep/sections.py` (one copy; `tools/stl_to_tree.py`
+  re-exports them). R_MIS is exported beside it as `_r_mis_cm` /
+  `MaximumInscribedSphereRadius`; it is queried in chunks of 64 points (`mis_function`):
+  trimesh gathers every point's candidate faces at once and a path through VMR 0074's
+  aorta needed 45.8 M of them (MemoryError).
+- **ONE extractor in the app.** The viewer always runs `stlprep` (`preprocess_stl.py`);
+  the voxel extractor (`tools/stl_to_tree.py`) and its pitch/max-lumen/spur/min-vessel
+  knobs are command-line only.
+- **Aneurysms (Kawasaki) are lumen, not lesion context.** In the inscribed-sphere
+  fallback an ectatic run longer than 3 median radii is kept as measured
+  (`topology._long_runs`): VMR 0173's LAD_prox runs into a 7.8 mm giant aneurysm and the
+  refill extrapolated the taper through it to a 0.48 mm "throat". The solver side
+  (`Params.pde_keep_ectasia`: PDE follows the lumen over bulges reaching 1.5x the
+  reference) took 0173 from |e| 0.192 to 0.070 but cost 0069 0.017 -> 0.032, so it is
+  OFF in MEASURED_GEOMETRY; 0173 stays the cohort's worst case (and is invalid at rest:
+  34-67% mass imbalance inside a 27x-area aneurysm).
+- **A closed aortic-root bulb cut open once** (no aortic outlet: the Carson 2019 FFR
+  benchmark surfaces) used to start the coronary inside the 13-17 mm bulb. An inlet
+  loop of aortic calibre (>= `Config.aorta_min_radius_mm`) now goes through
+  `topology.mark_aortic_stump`: the vessel starts where it leaves the union of the
+  bulb's inscribed spheres, exactly like `mark_aorta`. Loops under 0.15 mm radius are
+  surface holes, not vessel ends (a 0.04 mm one grew a 0.3 mm "RCA").
+- **CT exports are in DICOM LPS.** With the default RAS the left tree was named RCA;
+  pass `--coord-system LPS` (viewer: frame) when the STL comes from CT coordinates.
+- Slices are skipped wherever a vessel's tube still overlaps a neighbour's at a junction
+  (`_overlap_zone`). A fixed 1.3 R margin was not enough: side branches of r ≈ 0.8 mm
+  read up to 2.5 mm through the merged lumen.
+- **With an aorta, the coronary ostia are the first N (=2) branches above the valve**,
+  not the two widest. On VMR 0069 (caps removed using its SimVascular cap surfaces) the
+  arch branches (r 4.7, 3.4 mm) out-ranked both coronaries and were named RCA/LM. By
+  position, RCA/LM come out right (checked against the `rca_br1`/`lca_br*` cap names).
+- **LM ends at its first bifurcation whose children are comparable by MEDIAN calibre.**
+  0069 is a Kawasaki case: an aneurysm put one child's proximal radius at 4.35 mm
+  against 0.96, so the proximal-radius test read the true LAD/LCx split as minor.
+- The spec this was built from wrote RCA at "−X" in RAS. In RAS +X is patient
+  **right**, so RCA is +X; `naming.py` uses the standard frames.
+
 Real anatomy from the Vascular Model Repository (PLAN.md Step 3) — no login required:
 ```
 python tools/fetch_vmr.py --list-coronary              # 87 coronary models
@@ -158,9 +304,32 @@ python tools/fetch_vmr.py 0171_H_CORO_KD --results 3D_FSI_HYPER_VTP --out vmr
 python tools/vmr_to_stl.py vmr/0250_H_CORO_CAD --out stl/vmr0250.stl
 python tools/stl_to_tree.py stl/vmr0250.stl --units mm --out trees/vmr0250.json
 python tools/solve_extracted.py trees/vmr0250.json
-python tools/compare_3d.py --result vmr/0171_H_CORO_KD_results \
-    --extracted trees/vmr0171.json --units cm
+# THE accuracy check for solver/extractor changes: every downloaded 3D result
+python tools/fetch_vmr.py 0171_H_CORO_KD --results 3D_FSI_HYPER_VTP,3D_FSI_REST_VTP --out vmr
+python tools/validate_3d.py --all                         # -> validation/summary.md
+python tools/validate_3d.py --cases 0069_H_CORO_KD --modes matched --param friction_zeta=2
+python tools/validate_3d.py --cases 0171_H_CORO_KD --tree 0171_H_CORO_KD=trees/x.json
 ```
+`validate_3d.py` extracts each 3D run's own surface (cached), maps leaves to 3D caps,
+and runs **matched** (3D inlet pressure + 3D cap flows: geometry and 1D physics only),
+**matched_bc** (plus the run's measured Pim(t) from cort.dat; 0068-0074 only),
+**predict_calibre / predict_per_terminal** (what the app does: the patient's clinical
+HR/BP and the app's outlet model; `--param _calibre_scale=X` REPLACES the flow scale).
+The aortic inlet is the cap with the most flow, not the widest (0177's descending-aorta
+outlet is wider than its inlet). It scores FFR per vessel, pressure along vessels, pressure waveforms
+at probe sites, outlet flow waveforms, and with a `*_VTU` download, section velocity.
+Its own integration is tested on synthetic data (`tests/test_validate_3d.py`).
+
+**Against INVASIVE FFR** (Carson et al. 2019: 10 patients, 14 lesions; data and site
+rule in the script's docstring; `../ffr_benchmark/`, see `../DATA.md`):
+```
+python tools/benchmark_ffr.py --data "../ffr_benchmark/data/1D Meshes" --work /tmp/bench
+```
+Result (app path, 2026-12-07): 13/14 sites scored (P4 refused: 17.7% imbalance at a
+1.9 mm LM), mean diff +0.094, MAD 0.094 -- the paper's 3D method M2 0.096, 1D M1 0.068,
+M3 0.104, M4 0.269. **It never calls a lesion positive** (0/2 found; P7 LAD 0.75 -> 0.977,
+P10 0.72 -> 0.929): 1D under-reads the drop everywhere, as calibre flow (36-310 mL/min
+hyperemic here, vs M1's 325-454) predicts. This is the open problem.
 
 Things real data forces that synthetic data does not:
 
@@ -287,7 +456,11 @@ The package `coronary1d/` is a pipeline, wired together in `coronary1d/__init__.
    is pulled out as a `Stenosis` object (position, reference/min radius, `Iv`/`Ia` integrals for the
    lumped-loss model) and the PDE geometry uses the healthy baseline there instead — the stenosis's
    hemodynamic effect is applied as a lumped pressure-drop junction, not resolved by the PDE mesh
-   (see Itu et al. 2016, Eq. A6). Vessels can also be specified parametrically via `r0_cm`/`r_end_cm`
+   (see Itu et al. 2016, Eq. A6). Lesions whose cut points end up closer than dx/2 (the end-margin clamp
+   stacks every dip near a vessel end onto one point) are merged into one element by
+   `_merge_close`, exactly: Iv and Ia add, and the throat is chosen so kt equals the sum.
+   Before that, a 0.02 mm segment between them set dt = 0.4 us and an extracted VMR 0171
+   tree "converged" to FFR 18146. Vessels can also be specified parametrically via `r0_cm`/`r_end_cm`
    + an explicit `"stenosis": {severity, position, length_cm}` block instead of a full profile.
 
 2. **`network.py`** (`Network`) — the key structural idea: every vessel is cut into segments at

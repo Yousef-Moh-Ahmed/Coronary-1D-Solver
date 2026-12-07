@@ -9,6 +9,10 @@ class Params:
     # ---- blood ----
     rho: float = 1060.0          # kg/m^3
     mu: float = 3.5e-3           # Pa s
+    # Wall-friction velocity profile u ~ (1 - (r/R)^zeta): friction -2(zeta+2) pi nu q/A.
+    # 2 = Poiseuille (8 pi nu, the historical default); 9 = the flatter profile most
+    # arterial 1D codes use (22 pi nu; Smith 2002, Alastruey/Boileau 2015 benchmark).
+    friction_zeta: float = 2.0
     # ---- aortic pressure (used if no CSV is given) ----
     p_sys_mmhg: float = 120.0
     p_dia_mmhg: float = 80.0
@@ -76,6 +80,31 @@ class Params:
     # Pre-smoothing the profile instead only trades that against erasing the lesion
     # (measured: no window fixes both; the best compromise was still 0.08 FFR out).
     taper_grad_len: float = 0.0      # m
+    # Gaussian smoothing length (m) of the radius profile the PDE is built on (0 = off).
+    # Lesions are detected on the UNsmoothed profile and stay lumped, so this only
+    # removes sub-threshold ripple from A0. Opt-in for extracted geometry: on VMR 0171 a
+    # measured profile's +-10% node-to-node ripple drove standing pressure oscillations
+    # and FFR up to 1.16 (VMR 0171, 3D-matched flows); flattening one vessel removed them.
+    pde_smooth_len: float = 0.0      # m
+    # Refine steep tapers (0 = off): a segment whose PDE radius changes by more than this
+    # fraction per cell gets finer cells (down to dx/16) until it does not. See
+    # network._slope for the measurements and the two rejected alternatives.
+    taper_step: float = 0.0
+    # Integrate the source terms (friction, taper, stiffness gradient) along the outgoing
+    # characteristic that feeds every segment end, instead of carrying W = u +- 4(c-c0)
+    # as if the vessel were uniform and frictionless (False = the historical scheme).
+    # See Solver._wsrc and the measurements in the MEASURED_GEOMETRY note.
+    char_source: bool = False
+    # With a lumped lesion in a vessel, the PDE takes the healthy reference for the WHOLE
+    # vessel. True: the measured lumen over each ANEURYSM (a bulge reaching 1.5x the
+    # reference; geometry._keep_aneurysms), the reference elsewhere. The reference excludes aneurysms by design, so on VMR 0173
+    # a mild 11% dip in LAD_prox made the PDE a 0.54 mm tube through a 7.8 mm giant
+    # aneurysm (1D FFR 0.12 there against 3D 0.95).
+    # NOT in MEASURED_GEOMETRY: on the 11-patient VMR cohort (matched, hyperemia) it took
+    # 0173 0.192 -> 0.070 but 0069 0.017 -> 0.032 (9/9 -> 8/9 calls), the rest +-0.005,
+    # and 0173 at rest is invalid either way (34-67% mass imbalance inside a 27x-area
+    # aneurysm: beyond what a 1D model represents).
+    pde_keep_ectasia: bool = False
     u_margin: float = 1.5        # m/s added to c when sizing dt
     noise_warn_mmhg: float = 0.1   # warn if outlet-pressure 2nd-difference rms exceeds this
     min_cycles: int = 3
@@ -211,3 +240,87 @@ class Params:
     pim_scale_by_vessel: object = None   # optional {vessel_name: scale} override
     tau_rest: float = 0.5           # R2*C time constant at rest (s)
     r1_cap: float = 0.3             # R1 = min(Zc, r1_cap * R_total)
+
+
+# Numerics for MEASURED (extracted-from-STL) geometry, validated against 3D. Applied by
+# tools/solve_extracted.py and coronary1d_rs/solve_native.py (the viewer's FFR button);
+# --legacy-numerics there turns it off. NOT the Params defaults, which the committed
+# synthetic-tree baselines were recorded with.
+#
+# Measured 2026-12-07 with tools/compare_3d_full.py (now tools/validate_3d.py), outlet flows and inlet
+# pressure taken from the 3D run ("matched3d", so this isolates geometry + 1D physics
+# from the flow guess), on two VMR hyperemic FSI results, both Kawasaki-disease patients.
+# Mean |FFR error| / worst vessel / vessels on the right side of 0.80 / highest 1D FFR:
+#
+#                         VMR 0171 (18 vessels)            VMR 0069 (9 vessels)
+#   Params defaults       0.125  0.391  13/18  1.158       0.088  0.185  6/9  1.013
+#   this preset           0.050  0.127  16/18  1.011       0.022  0.054  8/9  1.005
+#   ... pde_smooth_len=0  0.102  0.292  13/18  1.090       0.039  0.104  8/9  1.013
+#   ... taper_step=0      0.047  0.109  14/18  1.003       0.069  0.145  8/9  1.005
+#   ... friction_zeta=2   0.073  0.187  11/18  1.003       0.053  0.127  5/9  1.005
+#
+#   pde_smooth_len  -- a measured profile's +-10% node-to-node ripple drove standing
+#                      pressure waves and FFR up to 1.16 on 0171. 1 mm: 0.066/0.030,
+#                      4 mm: 0.040/0.026, so not tuned to a sharp optimum.
+#   taper_step      -- an aneurysm outflow (0069 LAD, r 4.9 -> 1.1 mm) is too steep for
+#                      the taper term at 2 mm cells (see network._slope: pressure ROSE
+#                      23 mmHg along a narrowing test vessel). Chosen on the analytic
+#                      test, not on 3D: 0.1 is converged there and cheaper than 0.05.
+#   friction_zeta 9 -- the flat-profile friction most arterial 1D codes use (Smith 2002;
+#                      Boileau 2015 benchmark). A literature value, not fitted here.
+# Rejected, measured: inlet_pressure='total' (0.047/0.023 vs 0.050/0.022 but 14/18 calls
+# against 16/18 -- no support either way, so not added); conservative_smooth (0171
+# better, 0069 imbalance 1% -> 11% in an earlier variant); junction_pressure='static'
+# (mixed); flat (untapered) segment-end cells -- balanced mass to 0.2% but added a false
+# 5 mmHg drop on a mildly tapered analytic vessel.
+#
+# char_source (added later the same day, measured with tools/validate_3d.py, matched):
+# the 12-19% inlet-vs-outlet mean-flow imbalance was the characteristic extrapolation
+# that feeds every segment end carrying W = u +- 4(c - c0) as if the vessel were uniform
+# and frictionless (Solver._wsrc). Integrating the source along it:
+#                         0171 |e| / calls / imbalance     0069 |e| / calls / imbalance
+#   without               0.051  15/18  11.9%              0.021  8/9  18.7%
+#   char_source           0.044  14/18   2.5%              0.013  9/9   4.9%
+# and on the analytic mild taper: imbalance 2.44% -> 0.02%, dp 0.57 -> 0.46 (exact 0.47).
+#
+# KNOWN LIMIT -- the 3D agreement is partly discretisation error. Refining further
+# (taper_step 0.05, 0.025) moves 1D AWAY from 3D: mean signed FFR error +0.029 -> +0.060
+# (0171), -0.008 -> +0.056 (0069). The grid-converged 1D model under-predicts the 3D
+# hyperemic pressure drop by ~0.06 (FFR reads high = misses disease); the coarse grid's
+# extra numerical loss at steep tapers currently stands in for the separation and
+# expansion losses 1D does not model. zeta=9 was chosen together with taper_step 0.1, so
+# do not change one without re-measuring the pair on the full VMR cohort.
+#
+# Flow is NOT part of this: with the 3D flows replaced by the rules the viewer offers,
+# per-terminal 0.55 mL/s gave 2.3-3.6x the 3D hyperemic coronary flow and calibre
+# 0.57-0.83x; no single factor fits both patients, and the 3D flows are themselves VMR's
+# tuned boundary conditions, not measurements.
+MEASURED_GEOMETRY = dict(pde_smooth_len=2e-3, taper_step=0.1, friction_zeta=9.0,
+                         char_source=True)
+
+# Outlet model of the app (solve_native.py / solve_extracted.py --outlet). 'coronary'
+# (intramyocardial pressure on the distal compliance) against 'rcr', predict mode with
+# calibre flow on the 14-patient VMR cohort: FFR unchanged (median |e| 0.059 -> 0.059
+# hyperemia, 0.032 -> 0.032 rest), outlet-flow WAVEFORM error lower in all 27 runs
+# (e.g. rest nrmse 0.90 -> 0.40 on 0068). Params.outlet_model stays 'rcr' so the
+# synthetic baselines are unchanged.
+APP_OUTLET_MODEL = "coronary"
+
+
+def patient_params(hr=None, bp=None):
+    """Params overrides for a patient's heart rate (bpm) and cuff pressure 'SYS/DIA'.
+
+    The synthetic aortic waveform is rescaled to them (period = 60/HR); LV systolic
+    pressure, which drives the coronary outlet's intramyocardial pressure, is set to the
+    cuff systolic (equal without aortic-valve disease). Without these the app solves
+    every patient at 120/80 and 67 bpm."""
+    out = {}
+    if hr:
+        out["period"] = 60.0 / float(hr)
+    if bp:
+        s, d = (float(x) for x in str(bp).replace(" ", "").split("/"))
+        if not 40 <= d < s <= 260:
+            raise ValueError(f"blood pressure {bp!r} is not SYS/DIA in mmHg")
+        out.update(p_sys_mmhg=s, p_dia_mmhg=d, p_lv_sys_mmhg=s)
+    return out
+

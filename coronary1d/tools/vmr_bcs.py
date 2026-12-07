@@ -96,8 +96,26 @@ def parse_cort(path):
                     "Rtot": q0 / p0 if p0 else float("nan"),
                     "Pim_mean_mmHg": float(pim[:, 1].mean()) * MMHG_PER_BARYE,
                     "Pim_max_mmHg": float(pim[:, 1].max()) * MMHG_PER_BARYE,
-                    "n_pim": len(pim)})
+                    "n_pim": len(pim), "pim": pim})
     return out
+
+
+def pim_waveform(project):
+    """The project's measured intramyocardial pressure, or None without a cort.dat.
+
+    -> (t [s], Pim [Pa], right/left amplitude ratio). All coronary outlets of a project
+    share one Pim shape, scaled per outlet; the largest is the left ventricle's, which
+    is how Params parameterises it (pim_scale 1.0 left, pim_scale_by_side for right)."""
+    cands = glob.glob(os.path.join(project, "**", "cort.dat"), recursive=True)
+    if not cands:
+        return None
+    ent = [e for e in parse_cort(cands[0]) if e["n_pim"] > 2]
+    if not ent:
+        return None
+    left = max(ent, key=lambda e: e["Pim_max_mmHg"])
+    lo = min(e["Pim_max_mmHg"] for e in ent)
+    return (left["pim"][:, 0], left["pim"][:, 1] * 0.1,         # barye -> Pa
+            lo / left["Pim_max_mmHg"])
 
 
 def cap_centroids(sim_dir, units_to_mm):

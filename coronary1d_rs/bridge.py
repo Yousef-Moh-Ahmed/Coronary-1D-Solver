@@ -105,7 +105,7 @@ def build_input(net, par, wk, pa_fun, period, p_mean):
         roots=[int(v) for v in net.roots], terminals=[int(v) for v in net.terminals],
         junctions=junctions, wk=wkl,
         pa_step=[float(pa_fun((k + 1) * dt)) for k in range(nsteps)],
-        rho=float(rho), kr=float(8 * math.pi * par.mu / rho),
+        rho=float(rho), kr=float(2 * (getattr(par, "friction_zeta", 2.0) + 2) * math.pi * par.mu / rho),
         smooth=float(par.smooth), p_ref=float(p_mean),
         p_ven=float(par.p_venous_mmhg * MMHG),
         period=float(period), dt=float(dt), nsteps=int(nsteps),
@@ -114,26 +114,47 @@ def build_input(net, par, wk, pa_fun, period, p_mean):
         kin_bif=1.0 if par.junction_pressure == "total" else 0.0,
         inlet_total=(getattr(par, "inlet_pressure", "static") == "total"),
         conservative_smooth=bool(getattr(par, "conservative_smooth", False)),
+        char_source=bool(getattr(par, "char_source", False)),
         coronary=coronary, plv_step=plv_step, qin_step=qin_step,
     )
 
 
-def run_native(net, par, wk, pa_fun, period, p_mean, tag="run", quiet=False):
+def run_native(net, par, wk, pa_fun, period, p_mean, tag="run", quiet=False,
+               probe_nodes=None, wave_samples=None):
+    """probe_nodes: global node indices whose p, q, A are recorded over the last cycle
+    (returned as rec['probe_p'|'probe_q'|'probe_a'], [probe, sample])."""
     if not os.path.exists(EXE):
         raise SystemExit(f"native solver not built: {EXE}\n  cargo build --release")
     inp = build_input(net, par, wk, pa_fun, period, p_mean)
-    fin = os.path.join(HERE, f"_in_{tag}.json")
-    fout = os.path.join(HERE, f"_out_{tag}.json")
-    with open(fin, "w") as f:
-        json.dump(inp, f)
-    t0 = time.perf_counter()
-    r = subprocess.run([EXE, fin, fout], capture_output=True, text=True)
-    wall = time.perf_counter() - t0
-    if r.returncode != 0:
-        raise SystemExit(f"native solver failed ({r.returncode}):\n{r.stdout}\n{r.stderr}")
-    if not quiet and r.stdout.strip():
-        print(r.stdout.rstrip())
-    out = json.load(open(fout))
+    if probe_nodes is not None:
+        inp["probe_nodes"] = [int(i) for i in probe_nodes]
+    if wave_samples:
+        inp["wave_samples"] = int(wave_samples)
+    # A private directory per call: fixed names (_in_<tag>.json next to this file) let
+    # two concurrent solves -- two app windows, parallel validation runs -- overwrite
+    # each other's input/output; it crashed parallel validate_3d.py runs with "bad
+    # input json", and a solve could have read another one's result. CORONARY_KEEP_IO=1
+    # keeps the files (path printed) for debugging.
+    import shutil
+    import tempfile
+    tmp = tempfile.mkdtemp(prefix=f"coronary_{tag}_")
+    fin, fout = os.path.join(tmp, "in.json"), os.path.join(tmp, "out.json")
+    try:
+        with open(fin, "w") as f:
+            json.dump(inp, f)
+        t0 = time.perf_counter()
+        r = subprocess.run([EXE, fin, fout], capture_output=True, text=True)
+        wall = time.perf_counter() - t0
+        if r.returncode != 0:
+            raise SystemExit(f"native solver failed ({r.returncode}):\n{r.stdout}\n{r.stderr}")
+        if not quiet and r.stdout.strip():
+            print(r.stdout.rstrip())
+        out = json.load(open(fout))
+    finally:
+        if os.environ.get("CORONARY_KEEP_IO") == "1":
+            print(f"native solver I/O kept in {tmp}")
+        else:
+            shutil.rmtree(tmp, ignore_errors=True)
     ns = len(net.segs)
     k = int(out["noise_index"])
     return dict(
@@ -149,16 +170,21 @@ def run_native(net, par, wk, pa_fun, period, p_mean, tag="run", quiet=False):
                  pa=np.asarray(out["wave_pa"]),
                  qin=np.asarray(out["wave_qin"]).T if out["wave_qin"] else np.zeros((0, 0)),
                  qout=np.asarray(out["wave_qout"]).T if out["wave_qout"] else np.zeros((0, 0)),
-                 pout=np.asarray(out["wave_pout"]).T if out["wave_pout"] else np.zeros((0, 0))),
+                 pout=np.asarray(out["wave_pout"]).T if out["wave_pout"] else np.zeros((0, 0)),
+                 probe_p=np.asarray(out.get("probe_p", [])),
+                 probe_q=np.asarray(out.get("probe_q", [])),
+                 probe_a=np.asarray(out.get("probe_a", []))),
         wall=wall,
     )
 
 
-def setup(tree_path, q_per_terminal, flow_exponent, taper, inlet="static"):
+def setup(tree_path, q_per_terminal, flow_exponent, taper, inlet="static", extra=None):
     """Build everything the solver needs. q_per_terminal (mL/s) sets the total, which is
-    how solve_extracted.py scales flow when no patient measurement is available."""
-    par = Params(flow_exponent=flow_exponent, taper_grad_len=taper,
-                 inlet_pressure=inlet)
+    how solve_extracted.py scales flow when no patient measurement is available.
+    extra: further Params overrides (e.g. params.MEASURED_GEOMETRY), applied last."""
+    kw = dict(flow_exponent=flow_exponent, taper_grad_len=taper, inlet_pressure=inlet)
+    kw.update(extra or {})
+    par = Params(**kw)
     V = load_tree(tree_path, par)
     pa_fun, T, p_mean = aortic_pressure_fun(par, None)
     net = Network(V, par)

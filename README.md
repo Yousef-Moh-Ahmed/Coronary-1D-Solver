@@ -6,7 +6,8 @@ Navier–Stokes solver on coronary trees, plus a pipeline from a CT-derived surf
 (*J Appl Physiol* 121:42–52; citations in `docs/papers/REFERENCES.md`).
 
 FFR ≤ 0.80 is the clinical threshold for a flow-limiting lesion. **This is a research
-code and its output is not a clinical result.** On a known-healthy mesh it still invents
+code and its output is not a clinical result.** Against invasive FFR (10 patients, 14
+lesions) it reads high by 0.09 on average and found neither of the 2 significant
 lesions (see `coronary1d/PLAN.md` §0).
 
 ## Layout
@@ -24,7 +25,9 @@ coronary1d_handoff/
 │   ├── EXPLAIN_SIMPLE.md     the same, for a non-specialist
 │   ├── coronary1d/        ← the solver package (geometry, network, windkessel, solver, ffr)
 │   ├── tests/             ← pytest: analytic checks, Jacobian, schema, FFR baseline
-│   ├── tools/             ← STL→tree pipeline, VMR fetch, diagnostics
+│   ├── stlprep/           ← STL→tree extractor (Voronoi + Eikonal): the app's only one
+│   ├── tools/             ← validate_3d.py (vs 3D CFD), benchmark_ffr.py (vs invasive
+│   │                        FFR), preprocess_stl.py, VMR fetch, diagnostics
 │   ├── examples/, generated_trees/   17 synthetic test trees
 │   ├── trees/             ← trees extracted from real meshes (carry their extraction args)
 │   ├── stl/               ← VMR meshes 0069/0171/0250 + small synthetic meshes with truth
@@ -33,7 +36,7 @@ coronary1d_handoff/
 │   ├── run_ffr.py, coronary_gui.py, stl_viewer.py, coronary_tree_generator_v2.py
 │   └── .claude/skills/coronary1d/SKILL.md   reference numbers + known defects
 ├── coronary1d_rs/         ← native (Rust) time loop, ~100x faster, same results
-│   └── compare_sv.py, sv_waveforms.py, diag_mass.py   latest experiments
+│   └── diag_mass.py, plot_waves.py   experiments
 └── docs/
     ├── figures/           ← latest results (1D vs 3D waveforms, viewer screenshots)
     └── papers/REFERENCES.md  ← citations + DOIs (PDFs are copyrighted, not committed)
@@ -68,11 +71,11 @@ cd ../coronary1d_rs && python validate.py --quick            # native == Python
 
 ## Where to continue
 
-Read **`coronary1d/PLAN.md` §0**. In short: the first comparison of 1D waveforms
-against SimVascular 3D CFD (`docs/figures/_sv_vs_1d_matched.png`) shows the left coronary
-roughly right but the **right coronary carrying ~3x too much flow**. Finding out why is
-the next task. A known mass-conservation defect in the stabilising filter is the
-second.
+Read **`coronary1d/PLAN.md` §0**. In short: with the 3D flows imposed, the 1D model
+matches 14 VMR 3D CFD patients to a median 0.039 in FFR; predicting the flow itself
+(what the app has to do) doubles that, and on invasive FFR (`tools/benchmark_ffr.py`)
+the model under-reads every pressure drop. **Hyperemic flow is the open problem:** a
+better flow model, judged on both the 3D cohort and the invasive benchmark.
 
 Rules this project enforces, all learned the hard way (details in `coronary1d/CLAUDE.md`):
 tests compare against algebra, so **never loosen a tolerance to make a change pass**;

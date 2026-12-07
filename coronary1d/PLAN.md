@@ -7,11 +7,92 @@ pulsatility fix (see §3, *Intuition 3*).
 
 ---
 
-## 0. Where to pick up — handoff, 2026-12-05
+## 0. Where to pick up — handoff, 2026-12-07
 
 **Read this section first.** It is the current state. Sections 1–6 below are the
 history that got here; their "Status" tables were written 2026-12-03 and several rows
 have since been closed (geometry extraction, real-anatomy runs, coronary outlet, speed).
+
+### Session 2026-12-07 (b) — 14-patient 3D cohort, invasive FFR, consolidation (READ FIRST)
+
+**Validation in two tiers, both reproducible:**
+- `tools/validate_3d.py --all`: every downloaded VMR 3D result (14 Kawasaki FSI
+  patients 0068-0074, 0169-0178; 13 with rest too). Modes: matched (3D flows + inlet
+  imposed: geometry + 1D physics), matched_bc (+ measured Pim), predict (the app).
+- `tools/benchmark_ffr.py`: **invasive FFR** (Carson et al. 2019, 10 patients, 14
+  lesions; surfaces + HR/BP), through the app's own path.
+
+Median over patients of the per-patient mean |FFR error| (all vessels):
+
+| mode | hyperemia | rest |
+|---|---|---|
+| matched (3D flows + inlet imposed) | 0.039 (n=14) | 0.029 (n=13) |
+| matched_bc (+ measured Pim; 0068-0074 only) | 0.024 (n=4) | 0.022 (n=4) |
+| predict, calibre flow (the app) | 0.059 (n=14) | 0.032 (n=13) |
+| predict, 0.55 mL/s per terminal | 0.150 (n=12, +2 invalid) | 0.093 (n=13) |
+
+Invasive benchmark (13/14 sites scored; P4 refused by the validity guard): mean diff
+**+0.094**, MAD **0.094** -- the paper's 3D method 0.096, its 1D methods 0.068 / 0.104 /
+0.269. **0/2 positive lesions found** (P7 LAD 0.75 -> 0.977, P10 LAD 0.72 -> 0.929).
+
+**Decisions, each measured on the cohort (numbers beside the code):**
+- outlet model **coronary** in the app (`params.APP_OUTLET_MODEL`): FFR unchanged,
+  flow waveforms better in 27/27 runs.
+- calibre-flow scale **rejected** (`windkessel.CALIBRE_FLOW_SCALE` = 1.0): LOO 1.43x made
+  the cohort mean worse and invented 6/16 lesions on svCoronaryNormal.
+- `sten_min_dr` **kept at 0.10** (0.15 / 0.20 no better, 0173 invalid).
+- `pde_keep_ectasia` **off** (helps 0173 only, costs 0069).
+
+**Fixed this session** (each with a test or a cohort re-run): curved caps on VMR
+surfaces (`capping.sharp_rim_caps`); aneurysm lumen kept by the inscribed-sphere refill
+(0173); R_MIS MemoryError on big meshes (0074); 3D inlet chosen by flow not width
+(0177); **concurrent native solves overwrote each other's I/O files** (bridge now uses a
+private temp dir -- parallel runs crashed, and could have read another run's result);
+aortic-stump inlets cut at the ostium; sub-0.15 mm loops treated as holes. Slicing code
+moved to `stlprep/sections.py`; the viewer has one extractor.
+
+**Open, in order:**
+1. **Hyperemic flow is the dominant error.** Calibre flow is 0.70x 3D on the cohort
+   (spread 0.55-2.34x per patient) and 36-310 mL/min on the benchmark (the paper's M1
+   used 325-454). A global scale does not fix a per-patient error: the next model has to
+   explain that spread (myocardial-mass / total-tree-volume scaling is the candidate).
+   Judge it on BOTH tiers and on svCoronaryNormal (must stay 0/16 <= 0.80; min is 0.803).
+2. Benchmark P4: LM 1.9 mm, LAD_prox 2.8 mm -- junction zones overlap and the children
+   start at 2.8-3.2 mm flares (17.7% mass imbalance, refused).
+3. The labeler can call a long diagonal LAD_dist's sibling (benchmark P1, P10);
+   `benchmark_ffr.py` reports the leaf range so it is visible.
+4. 0178 Tree2: 3D loses ~2x the 1D friction along a 97 mm, ~1 mm diffuse vessel with
+   matched flow (radii agree slice/MIS/caps; curvature not unusual). Not explained.
+
+### Session 2026-12-07 (a) — solver checked against 3D pressure + flow
+
+`tools/compare_3d_full.py` compares the pipeline with a VMR 3D result: it integrates
+3D velocity over every outlet cap (true flow split, closes to <1%), samples the 3D wall
+pressure along each extracted centreline, and solves the 1D tree with the 3D flows and
+inlet pressure imposed ("matched3d"). Two cases: 0171 and 0069 hyperemic FSI (both
+Kawasaki disease; `--stl result` extracts the 3D mesh itself -- 0069's project STL has
+fewer outlets than its simulation mesh).
+
+- **Fixed for extracted geometry** (`params.MEASURED_GEOMETRY`, used by the viewer's
+  FFR, Params defaults unchanged): mean |FFR error| 0.125 -> 0.050 (0171), 0.088 ->
+  0.022 (0069); FFR > 1 from 1.158 to 1.011. Causes found: measured-profile ripple ->
+  standing pressure waves; steep aneurysm outflows under-resolved at 2 mm cells
+  (pressure ROSE 23 mmHg along a narrowing analytic vessel; now refined); Poiseuille
+  friction too low (zeta=9 used). Details and ablations in `params.py`.
+- **Flow rule is the dominant remaining error**: per-terminal 0.55 mL/s gave 2.3-3.6x
+  the 3D hyperemic coronary flow, calibre 0.57-0.83x. Not calibrated: two patients
+  disagree, and VMR's flows are tuned BCs, not measurements. A normal-calibre patient
+  (0171) reads 0.73-0.96 in 3D with 9/18 vessels <= 0.80, so "a normal tree reads ~1.0"
+  is NOT a valid acceptance criterion.
+- **Kt not recalibrated**: with flows matched the residual bias is +0.010 / -0.023,
+  nothing for Kt to absorb; these trees have no severe stenosis to constrain it.
+- **Mass imbalance still 12-19%** on these trees. Tried and rejected (each measured):
+  `conservative_smooth`, a staircase of flat segments, refining only the steep stretch,
+  flat segment-end cells (balanced mass to 0.2% but added a false 5 mmHg drop). The
+  remaining fix is a source-term-aware characteristic update at segment ends.
+
+Next: more VMR 3D cases (non-KD, with real stenoses) in the error table before any flow
+or Kt calibration; then the segment-end characteristic update.
 
 ### State in one paragraph
 
@@ -63,7 +144,7 @@ python compare_sv.py ../coronary1d/trees/vmr0069_cmp.json \
 knobs. `--sv-ostium` needs `sv_waveforms.py --probe`, which needs the full 3D results
 archive. Fetch it with `tools/fetch_vmr.py 0069_H_CORO_KD --results 3D_FSI_HYPER_VTP`.)
 
-### Next actions, in order
+### Next actions, in order (2026-12-05 -- SUPERSEDED by "Open, in order" above)
 
 1. **Explain the RCA 3x flow excess.** A uniform 3x across the cycle is a flow-split /
    resistance problem, not a wave-propagation one. Check in this order: (a) the

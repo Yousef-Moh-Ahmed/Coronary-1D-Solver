@@ -40,6 +40,28 @@ class Seg:
     i1: int           # last global node
 
 
+def _slope(v, par):
+    """|d ln r / dx| of the PDE profile at each profile sample (for Params.taper_step).
+
+    A segment where the radius changes by more than taper_step per cell gets finer
+    cells, uniformly along the segment. The taper source term beta*A*dA0/dx is only
+    accurate when the change per cell is small. At a Kawasaki aneurysm's outflow (VMR
+    0069 LAD: r 4.9 -> 1.1 mm in ~10 mm) 2 mm cells let the cycle-mean flow swing
+    2.2 -> -0.07 mL/s inside one segment; on a steady steep taper they gave +23-34% flow
+    against the analytic value, refined -1.4 to -2.5% (wall distension) with inlet/outlet
+    imbalance 0.02% (tests/test_measured_numerics.py).
+
+    Tried first and rejected, both measured on that test: a staircase of flat segments
+    joined by lossless junctions (+5-7% flow, imbalance 3-16%), and refining only the
+    steep stretch cut out at "mild" points (imbalance 4-12%). Either leaves a segment end
+    -- where the characteristic extrapolation ignores the taper term -- right next to
+    strong taper. Refining the whole segment keeps segment ends where they always were.
+    Cost is nodes, not time step: dt is set by the finest cell anywhere either way.
+    """
+    xp = np.asarray(v.x_prof, float)
+    return xp, np.abs(lsq_gradient(np.log(v.r_prof), xp, par.taper_grad_len))
+
+
 class Network:
     def __init__(self, vessels, par):
         self.par, self.vessels = par, vessels
@@ -51,6 +73,7 @@ class Network:
             cuts = [0.0] + [s.xs for s in sorted(v.stenoses, key=lambda s: s.xs)] + [v.length]
             cuts_info[name] = sorted(v.stenoses, key=lambda s: s.xs)
             rr = lambda x: float(np.interp(x, v.x_prof, v.r_prof))
+            slope = _slope(v, par) if getattr(par, "taper_step", 0.0) > 0 else None
             lst = []
             for k in range(len(cuts) - 1):
                 L = cuts[k + 1] - cuts[k]
@@ -63,6 +86,12 @@ class Network:
                 # segment is over-resolved at three anyway.
                 n_target = int(math.ceil(L / par.dx))
                 n = max(n_target, min(par.min_cells, max(3, 2 * n_target)))
+                if slope is not None:          # change per cell <= taper_step (see _slope)
+                    xp, g = slope
+                    inside = (xp >= cuts[k]) & (xp <= cuts[k + 1])
+                    gmax = float(g[inside].max()) if inside.any() else 0.0
+                    n_fine = int(math.ceil(gmax * L / par.taper_step))
+                    n = max(n, min(n_fine, 16 * n_target))     # floor: dx / 16
                 seg = Seg(name, k, cuts[k], L, rr(cuts[k]), rr(cuts[k + 1]), n, i, i + n)
                 i += n + 1
                 lst.append(len(self.segs)); self.segs.append(seg)

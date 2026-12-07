@@ -120,13 +120,22 @@ https://www.vascularmodel.com/svresults/<MODEL>/<MODEL>_<SIM>.zip
 ```
 Index: `SimVascular/vascularmodel` on GitHub, `dataset/dataset-svprojects.csv` and
 `dataset/file_sizes.csv`. 87 coronary models (22 CAD, 24 healthy, 27 Kawasaki, 14 vein
-graft). Tools: `fetch_vmr.py`, `vmr_to_stl.py`, `compare_3d.py`.
+graft). Tools: `fetch_vmr.py`, `vmr_to_stl.py`, `validate_3d.py` (1D vs every downloaded
+3D result: FFR, pressure/flow waveforms, rest + hyperemia).
 
 **The 3D oracle:** hyperemic result archives contain `average_result.vtp` with a
 `pressure_avg_mmHg` field — already cycle-averaged, which is what FFR is defined on, so
 no time integration is needed. Note the time-resolved files name the field `pressure`
 instead. Most results are 0.5–6 GB; `0171_H_CORO_KD_3D_FSI_HYPER_VTP` is 32 MB.
 Measured on it: **FFR_3D 0.723–0.971**, 6 of 20 vessels at or below 0.80.
+
+**Reference numbers (2026-12-07; re-measure after any solver/extractor/BC change):**
+`validate_3d.py --all` on 14 Kawasaki patients, median per-patient mean |FFR error|:
+matched 0.039 hyper / 0.029 rest; predict (calibre flow, the app) 0.059 / 0.032;
+per-terminal 0.150 / 0.093. `benchmark_ffr.py` (Carson 2019, invasive FFR): 13/14 sites,
+mean diff +0.094, MAD 0.094, positives found 0/2. svCoronaryNormal through the app:
+FFR 0.803-0.987, 0/16 at or below 0.80 -- the margin is 0.003, so any change that adds
+flow or loss will show up here first.
 
 **Traps that only real data exposes:**
 

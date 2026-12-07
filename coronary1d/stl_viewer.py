@@ -88,23 +88,27 @@ class Viewer(BASE):
         self.busy = False
         self.stl_path = tk.StringVar()
         self.units = tk.StringVar()
-        # 0.2, not 0.3. Coarsening to 0.3 was tried for speed and REVERTED: at 0.3 mm a
-        # 0.7 mm-radius distal vessel is barely 2 voxels across its radius, and on the
-        # healthy svCoronaryNormal model it took FFR from 0.810-1.003 with 0/15 vessels
-        # below the 0.80 threshold to 0.755-0.974 with 6/15 below it. Six false positives
-        # is not a fair price for 3.4x.
-        self.pitch = tk.StringVar(value="0.2")
-        self.maxlum = tk.StringVar(value="3.0")
-        self.spur = tk.StringVar(value="1.0")
-        self.minves = tk.StringVar(value="2.0")
         self.colour_mode = tk.StringVar(value="ffr")
         self.show_mesh = tk.BooleanVar(value=True)
         self.force_units = tk.BooleanVar(value=False)
         self.fast = tk.BooleanVar(value=False)
+        # resting flow from the root vessels' calibre (van der Giessen 2011) instead of
+        # 0.55 mL/s per terminal. ON by default: per-terminal flow scales with how many
+        # branches the extractor cuts, not with the anatomy, and gave 2.3-3.6x the 3D
+        # coronary flow on VMR 0171/0069 (calibre 0.57-0.83x); with the 3D-matched
+        # friction that over-flow read normal distal vessels as diseased
+        # (tools/validate_3d.py has the multi-patient numbers).
+        self.calibre_flow = tk.BooleanVar(value=True)
+        # patient inputs; empty = generic 120/80 mmHg at 67 bpm
+        self.hr = tk.StringVar(value="")
+        self.bp = tk.StringVar(value="")
+        # ONE extractor: stlprep (Voronoi medial axis + Eikonal paths; any STL, opens
+        # capped ends itself, names the branches). The voxel extractor
+        # (tools/stl_to_tree.py) stays a command-line tool only.
+        self.frame = tk.StringVar(value="RAS")
         self.view_mode = tk.StringVar(value="3d")
         self._style()
         self._build()
-        self._mask_note()
         self.after(120, self._poll)
         if HAVE_DND:
             self.drop_target_register(DND_FILES)
@@ -166,15 +170,6 @@ class Viewer(BASE):
                                      state="readonly", values=("mm", "cm", "m"))
         self.unit_box.pack(side="left", padx=(4, 14))
         self.unit_box.bind("<<ComboboxSelected>>", lambda _e: self._show_extent())
-        for lbl, var, w in (("pitch", self.pitch, 6), ("max-lumen", self.maxlum, 6),
-                            ("spur×r", self.spur, 6), ("min-vessel", self.minves, 6)):
-            ttk.Label(ctl, text=lbl, style="Muted.TLabel").pack(side="left")
-            ttk.Entry(ctl, textvariable=var, width=w).pack(side="left", padx=(3, 10))
-        # max-lumen decides whether the aorta is masked at all; 0 silently changes the
-        # whole result, so mirror its state where it cannot be missed.
-        self.masklbl = ttk.Label(ctl, text="", style="Muted.TLabel")
-        self.masklbl.pack(side="left", padx=(0, 8))
-        self.maxlum.trace_add("write", lambda *_: self._mask_note())
         self.force_box = ttk.Checkbutton(ctl, text="force units",
                                          variable=self.force_units)
         self.force_box.pack(side="left", padx=(0, 8))
@@ -182,12 +177,27 @@ class Viewer(BASE):
         # ~3x faster by skipping the 17-sections-per-point tangent search. Off by default:
         # it moved round-trip FFR on examples_tree_1/LAD from 0.3430 to 0.4685.
         ttk.Checkbutton(ctl, text="fast preview", variable=self.fast).pack(side="left")
+        ttk.Checkbutton(ctl, text="flow from vessel size",
+                        variable=self.calibre_flow).pack(side="left")
+        ttk.Label(ctl, text="HR").pack(side="left", padx=(8, 2))
+        ttk.Entry(ctl, textvariable=self.hr, width=4).pack(side="left")
+        ttk.Label(ctl, text="BP").pack(side="left", padx=(6, 2))
+        ttk.Entry(ctl, textvariable=self.bp, width=7).pack(side="left")
         self.btn_ext = ttk.Button(ctl, text="1 · Extract tree", style="Go.TButton",
                                   command=self._run_extract, state="disabled")
         self.btn_ext.pack(side="left", padx=(6, 4))
         self.btn_ffr = ttk.Button(ctl, text="2 · Solve FFR", style="Go.TButton",
                                   command=self._run_ffr, state="disabled")
         self.btn_ffr.pack(side="left", padx=4)
+
+        ext = ttk.Frame(self); ext.pack(fill="x", **pad)
+        ttk.Label(ext, text="frame", style="Muted.TLabel").pack(side="left")
+        ttk.Combobox(ext, textvariable=self.frame, width=10, state="readonly",
+                     values=("RAS", "LPS", "unoriented")).pack(side="left", padx=(3, 10))
+        ttk.Label(ext, style="Muted.TLabel",
+                  text=("anatomical frame of the STL, used to name the branches "
+                        "(LAD, LCx, RCA ...); capped or closed ends are opened automatically")
+                  ).pack(side="left")
 
         view = ttk.Frame(self); view.pack(fill="x", **pad)
         ttk.Radiobutton(view, text="colour by FFR", value="ffr",
@@ -287,11 +297,19 @@ class Viewer(BASE):
         self._say(f"  {len(self.mesh.vertices)} verts, {len(self.mesh.faces)} faces, "
                   f"{self.mesh.body_count} body(ies), watertight={self.mesh.is_watertight}")
         self._cloud = self._cloud_key = None
+        self._autoselect_extractor()
         self._autoselect_units()
         self._show_extent()
         self._offer_cached()
         self._draw()
         self._set_status("ready — confirm units, then Extract tree")
+
+    def _autoselect_extractor(self):
+        """Voronoi for every STL: it opens capped / closed ends itself (flat caps are
+        deleted, rounded ends cut where the tube starts), so no clipping beforehand."""
+        self._say("  extractor Voronoi" + (" — closed surface: its vessel ends will be "
+                                          "found and opened automatically"
+                                          if self.mesh.is_watertight else ""))
 
     def _autoselect_units(self):
         raw = self.mesh.bounds[1] - self.mesh.bounds[0]
@@ -326,16 +344,6 @@ class Viewer(BASE):
                          + (f" — try {'/'.join(good)}  ·  " if good else "  ·  ")), BAD
         self.extent.config(text=head + "  ".join(bits), foreground=col)
         self.btn_ext.config(state=("normal" if u and not self.busy else "disabled"))
-
-    def _mask_note(self):
-        try:
-            v = float(self.maxlum.get().strip())
-        except ValueError:
-            self.masklbl.config(text="max-lumen invalid", foreground=BAD); return
-        if v <= 0:
-            self.masklbl.config(text="⚠ aorta NOT masked", foreground=WARN)
-        else:
-            self.masklbl.config(text=f"aorta masked >{v:g} mm", foreground=MUTED)
 
     def _stem(self):
         return os.path.splitext(os.path.basename(self.stl_path.get()))[0]
@@ -401,30 +409,7 @@ class Viewer(BASE):
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _flags(self):
-        """Validate the toolbar numbers. A blank or junk field would otherwise reach
-        argparse and either abort after minutes of voxelising, or silently change the
-        result -- max-lumen in particular decides whether the aorta is masked at all."""
-        out = {}
-        for key, var, lo, hi in (("pitch", self.pitch, 0.02, 2.0),
-                                 ("max-lumen", self.maxlum, 0.0, 50.0),
-                                 ("spur×r", self.spur, 0.0, 10.0),
-                                 ("min-vessel", self.minves, 0.0, 50.0)):
-            try:
-                v = float(var.get().strip())
-            except ValueError:
-                self._set_status(f"'{key}' is not a number: {var.get()!r}")
-                return None
-            if not lo <= v <= hi:
-                self._set_status(f"'{key}' out of range ({lo}–{hi}): {v}")
-                return None
-            out[key] = v
-        return out
-
     def _run_extract(self):
-        f = self._flags()
-        if f is None:
-            return
         # Refuse an implausible unit choice. Preselecting the right one was not enough:
         # a run with --units mm on this cm mesh made a 13 mm "heart", so min_lumen_mm and
         # min_vessel_mm annihilated the tree and left ONE 1.29 mm fragment -- after
@@ -441,22 +426,20 @@ class Viewer(BASE):
                              f"refusing. {'Try ' + '/'.join(good) if good else ''}")
             self.force_box.state(["!disabled"])
             return
-        if f["max-lumen"] == 0:
-            self._say("  NOTE max-lumen 0 = no aorta masking. On a mesh that includes an "
-                      "aortic root this traces the aorta and merges the coronary trees.")
-        out = os.path.join(ROOT, "trees", f"_v_{self._stem()}.json")
-        self.ffr = None                      # the cached FFR belonged to the old tree
+        self._run_extract_voronoi()
+
+    def _run_extract_voronoi(self):
+        self.ffr = None
         self._refresh_table(); self._draw()
-        cmd = [PY, os.path.join("tools", "stl_to_tree.py"), self.stl_path.get(),
-               "--units", self.units.get(), "--pitch-mm", repr(f["pitch"]),
-               "--max-lumen-mm", repr(f["max-lumen"]),
-               "--spur-r-mult", repr(f["spur×r"]),
-               "--min-vessel-mm", repr(f["min-vessel"]), "--out", out]
+        cmd = [PY, os.path.join("tools", "preprocess_stl.py"), self.stl_path.get(),
+               "--units", self.units.get(), "--coord-system", self.frame.get(),
+               "--out-dir", os.path.join(ROOT, "trees"), "--stem", f"_v_{self._stem()}"]
         if self.fast.get():
             cmd.append("--no-refine")
-            self._say("  fast preview: tangent refinement OFF (~3x quicker, and the "
-                      "throat is less accurate — re-run without it before believing FFR)")
-        self._spawn(cmd, "extracted", "extracting centerline (voxelising the mesh)")
+            self._say("  fast preview: tangent refinement OFF (throat less accurate)")
+        if self.force_units.get():
+            cmd.append("--no-strict")
+        self._spawn(cmd, "extracted", "extracting centerline (Voronoi + Eikonal)")
 
     def _solver_script(self):
         """Prefer the native solver when it is built.
@@ -474,7 +457,32 @@ class Viewer(BASE):
             return native, "native"
         return os.path.join("tools", "solve_extracted.py"), "python"
 
+    def _patient_args(self):
+        """--hr / --bp from the entry boxes; None (and a message) if one is invalid."""
+        out = []
+        hr, bp = self.hr.get().strip(), self.bp.get().strip()
+        try:
+            if hr:
+                if not 30 <= float(hr) <= 220:
+                    raise ValueError
+                out += ["--hr", hr]
+        except ValueError:
+            self._say(f"  ! heart rate {hr!r} is not a number of bpm (30-220)")
+            return None
+        if bp:
+            from coronary1d.params import patient_params
+            try:
+                patient_params(None, bp)
+            except ValueError:
+                self._say(f"  ! blood pressure {bp!r} is not SYS/DIA in mmHg, e.g. 120/80")
+                return None
+            out += ["--bp", bp]
+        return out
+
     def _run_ffr(self):
+        pat = self._patient_args()
+        if pat is None:
+            return
         script, kind = self._solver_script()
         if kind == "native":
             self._say("  using the native (Rust) solver — ~150x the Python time loop")
@@ -484,7 +492,8 @@ class Viewer(BASE):
         self._spawn([PY, script,
                      os.path.join(ROOT, "trees", f"_v_{self._stem()}.json"),
                      "--out-json",
-                     os.path.join(ROOT, "trees", f"_v_{self._stem()}_ffr.json")],
+                     os.path.join(ROOT, "trees", f"_v_{self._stem()}_ffr.json")]
+                    + (["--flow-from-calibre"] if self.calibre_flow.get() else []) + pat,
                     "solved", f"solving 1D pulsatile flow ({kind})")
 
     def _poll(self):
@@ -527,6 +536,12 @@ class Viewer(BASE):
         self.ffr = None
         if "_args" in d:
             self._say("  provenance: " + json.dumps(d["_args"]))
+        lab = d.get("_labels")
+        if lab:
+            self._say(f"  labels: {lab.get('labeling')} ({lab.get('coord_system')}), "
+                      f"dominance {lab.get('dominance')}")
+            for w in lab.get("warnings") or []:
+                self._say(f"  ! {w}")
         self.btn_ffr.config(state="normal")
         self._cloud = self._cloud_key = None     # re-sample the lumen around this tree
         self._refresh_table(); self._draw()
@@ -549,10 +564,10 @@ class Viewer(BASE):
         if rmax > 4.0:
             notes.append(f"largest radius {rmax:.1f} mm — too wide for a coronary; "
                          f"the aortic root is probably still in the tree. "
-                         f"Raise masking: set max-lumen ≈ 3.")
+                         f"Check that the STL includes the aortic root and re-extract.")
         if len(self.tree) <= 2:
             notes.append(f"only {len(self.tree)} vessel(s) extracted — expect ~10-20 for "
-                         f"a coronary tree. Check units and max-lumen.")
+                         f"a coronary tree. Check the units.")
         if len(roots) == 1 and rmax > 4.0:
             notes.append("one merged tree: with the aorta masked the left and right "
                          "systems usually separate into root0_* and root1_*.")
@@ -579,6 +594,13 @@ class Viewer(BASE):
                       f"{sorted(f)[:3]}… but this tree has {sorted(names)[:3]}… "
                       f"({hit}/{len(names)} match). Re-solve FFR for this tree.")
             self._set_status("⚠ cached FFR belongs to a different tree — re-solve")
+            self._refresh_table(); self._draw()
+            return
+        if cand.get("valid") is False:          # see coronary1d.ffr.result_problems
+            self.ffr = None
+            self._say("\n  ⚠ SOLVE RESULT INVALID — not shown:\n    "
+                      + "\n    ".join(cand.get("problems") or ["(no reason recorded)"]))
+            self._set_status("⚠ solve produced non-physical pressures — see log")
             self._refresh_table(); self._draw()
             return
         self.ffr = cand

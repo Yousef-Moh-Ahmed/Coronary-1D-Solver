@@ -49,7 +49,7 @@ class Solver:
         self.q_sten = {k: 0.0 for k, j in enumerate(net.junctions) if j["kind"] == "sten"}
         n = net
         self.c1 = n.beta / (3 * rho); self.c2 = n.beta * n.dA0 / (2 * rho * n.sA0)
-        self.Kr = 8 * math.pi * par.mu / rho
+        self.Kr = 2 * (getattr(par, "friction_zeta", 2.0) + 2) * math.pi * par.mu / rho
         self.r = self.dt / n.dxn
         self.first_idx = np.where(n.is_first)[0]; self.last_idx = np.where(n.is_last)[0]
         # stenosis lumped coefficients per junction
@@ -124,9 +124,31 @@ class Solver:
         e, s = n.last, n.first
         th = np.clip((u[e] + c[e]) * dt / n.dxn[e], 0, 1)
         WfL = Wf[e] + th * (Wf[e - 1] - Wf[e])
+        if self.par.char_source:
+            Sf = self._wsrc(u, A, c, +1.0)
+            WfL = WfL + dt * (Sf[e] + th * (Sf[e - 1] - Sf[e]))
         th = np.clip(-(u[s] - c[s]) * dt / n.dxn[s], 0, 1)
         WbF = Wb[s] + th * (Wb[s + 1] - Wb[s])
+        if self.par.char_source:
+            Sb = self._wsrc(u, A, c, -1.0)
+            WbF = WbF + dt * (Sb[s] + th * (Sb[s + 1] - Sb[s]))
         return WfL.tolist(), WbF.tolist()
+
+    def _wsrc(self, u, A, c, sg):
+        """dW/dt along the characteristic u + sg*c, for W = u + sg*4(c - c0) with
+        p = beta(sqrt(A) - sqrt(A0)), beta(x), A0(x) and friction -Kr u/A:
+
+          F + beta A0'/(2 rho sqrt(A0)) - (sqrt(A) - sqrt(A0)) beta'/rho
+            + sg 4 (u + sg c) [(c - c0) beta'/(2 beta) - c0 A0'/(4 A0)]
+
+        Zero at rest (u = 0, A = A0), so the at-rest balance is kept. Without it W is
+        carried to the segment end as if the vessel were uniform and frictionless (see
+        Params.char_source)."""
+        n, rho = self.net, self.rho
+        return (-self.Kr * u / A + n.beta * n.dA0 / (2 * rho * n.sA0)
+                - (np.sqrt(A) - n.sA0) * n.dbeta / rho
+                + sg * 4 * (u + sg * c) * ((c - n.c0) * n.dbeta / (2 * n.beta)
+                                           - n.c0 * n.dA0 / (4 * n.A0)))
 
     # ---------- boundary solvers ----------
     def _jn_eval(self, X, bet, sA0, c0, W, sg, sten, kin=1.0):

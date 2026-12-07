@@ -64,6 +64,61 @@ def detect_stenoses(x, r, r_ref, thr, min_dr):
     return out
 
 
+def _keep_aneurysms(r, r_ref, factor=1.5):
+    """r_ref, except over each bulge (contiguous r > r_ref) that somewhere reaches
+    `factor` x r_ref -- an aneurysm by the clinical criterion -- where the measured r is
+    kept. Continuous: r = r_ref where a bulge starts and ends. Smaller bulges (junction
+    flares: svCoronaryNormal-type LM 1.38x) stay at the reference, because the PDE would
+    recover their pressure in full where the real flow separates (FFR 1.034 on the
+    stenosed demo model when every bulge was kept)."""
+    out = np.array(r_ref, float)
+    up = r > r_ref
+    i, n = 0, len(r)
+    while i < n:
+        if not up[i]:
+            i += 1
+            continue
+        j = i
+        while j + 1 < n and up[j + 1]:
+            j += 1
+        if np.any(r[i:j + 1] >= factor * r_ref[i:j + 1]):
+            out[i:j + 1] = r[i:j + 1]
+        i = j + 1
+    return out
+
+
+def _merge_close(stenoses, min_sep):
+    """Merge lesions whose cut points are closer than `min_sep` into one lumped element.
+
+    The clamp above moves every lesion within `margin` of a vessel end onto the SAME
+    point, and two separate dips near an end then cut a zero-length segment between
+    them. On an extracted VMR 0171 branch that segment was 3 cells of 0.02 mm: dt fell
+    to 0.4 us (2.1 M steps/cycle) and the "converged" solve returned FFR 18146.
+
+    Lumped elements in series with no tube between them combine exactly: the viscous
+    (Iv) and inertial (Ia) integrals add, and the expansion term is matched by choosing
+    the throat of the merged element so that its kt equals the sum of both kt's
+    (exact for the default kt_fun=None; see Solver.__init__).
+    """
+    if len(stenoses) < 2:
+        return stenoses
+    out = []
+    for st in sorted(stenoses, key=lambda t: t.xs):
+        if out and st.xs - out[-1].xs < min_sep:
+            a = out[-1]
+            R = max(a.r_ref, st.r_ref)
+            # kt ~ (Aref/Amin - 1)^2 / Aref^2 per element  ->  one equivalent throat
+            g = sum(((t.r_ref / t.r_min) ** 2 - 1) ** 2 / (np.pi * t.r_ref ** 2) ** 2
+                    for t in (a, st))
+            r_min = R / np.sqrt(1.0 + np.pi * R ** 2 * np.sqrt(g))
+            out[-1] = Stenosis(a.xs if a.dr >= st.dr else st.xs, min(a.x0, st.x0),
+                               max(a.x1, st.x1), R, float(r_min), float(1 - r_min / R),
+                               a.Iv + st.Iv, a.Ia + st.Ia)
+        else:
+            out.append(st)
+    return out
+
+
 def _num(x):
     return isinstance(x, (int, float)) and not isinstance(x, bool)
 
@@ -185,6 +240,12 @@ def load_tree(path, par):
             r_lin = r[0] + (r[-1] - r[0]) * x / x[-1]      # healthy baseline: linear taper
         sten = detect_stenoses(x, r, r_lin, par.sten_extent_thr, par.sten_min_dr)
         r_ref = r_lin if sten else r                        # no stenosis -> keep the true (maybe curved) taper
+        if sten and getattr(par, "pde_keep_ectasia", False):
+            r_ref = _keep_aneurysms(r, r_lin)    # see Params.pde_keep_ectasia
+        if getattr(par, "pde_smooth_len", 0.0) > 0 and len(x) > 3:
+            from scipy.ndimage import gaussian_filter1d
+            sig = par.pde_smooth_len / max(float(np.median(np.diff(x))), 1e-12)
+            r_ref = gaussian_filter1d(np.asarray(r_ref, float), sig, mode="nearest")
         v = Vessel(it["name"], it.get("parent"), L, float(r_ref[0]), float(r_ref[-1]),
                    x_prof=x, r_prof=r_ref, int_r4=_trapz(1 / r_ref ** 4, x))
         v.stenoses = sten
@@ -196,6 +257,7 @@ def load_tree(path, par):
             # real extracted coronary branches are routinely 1-10 mm.
             margin = min(3 * par.dx, 0.25 * L)
             st.xs = float(min(max(st.xs, margin), L - margin))
+        v.stenoses = _merge_close(v.stenoses, 0.5 * par.dx)
         vessels[v.name] = v
     for v in vessels.values():
         if v.parent is not None:

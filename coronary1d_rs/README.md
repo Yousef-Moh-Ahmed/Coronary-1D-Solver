@@ -91,10 +91,17 @@ natively: `build_input` passes `coronary=true`, per-step `Plv`, and each termina
 **Parity on `examples/tree_44.json` (hyperemia): max |ΔFFR| 2.3e-14**, same 3 cycles,
 51.5 s → 0.6 s.
 
-`solve_native.py` and `validate.py` still use the default RCR outlet. `compare_sv.py`
-uses the coronary outlet (`--outlet coronary`, which is its default).
+`solve_native.py` uses the coronary outlet by default (`--outlet coronary`, from
+`params.APP_OUTLET_MODEL`; `--outlet rcr` for the plain Windkessel): on 14 VMR 3D
+patients FFR is unchanged and outlet-flow waveforms are closer to 3D in every run.
+`validate.py` still uses the default RCR outlet (the baselines). The 1D-vs-3D
+waveform comparison that used the coronary outlet (`compare_sv.py`) is now the
+`matched_bc` mode of `coronary1d/tools/validate_3d.py`.
 
 ## Scratch files
 
-`bridge.run_native` writes `_in_<tag>.json` / `_out_<tag>.json` next to itself on every
-call. They are disposable and were left out of the handoff.
+`bridge.run_native` writes its input/output JSON to a private temporary directory per
+call and deletes it afterwards, so concurrent solves (two app windows, parallel
+validation runs) cannot overwrite each other. `CORONARY_KEEP_IO=1` keeps the directory
+and prints its path. (Older versions wrote `_in_<tag>.json` / `_out_<tag>.json` here;
+leftovers are disposable.)

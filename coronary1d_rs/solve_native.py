@@ -61,13 +61,46 @@ def main():
     ap.add_argument("--q-per-terminal", type=float, default=0.55,
                     help="resting flow per terminal, mL/s")
     ap.add_argument("--taper-grad-len-mm", type=float, default=2.0)
+    ap.add_argument("--flow-from-calibre", action="store_true",
+                    help="total resting flow from the root vessels' calibre "
+                         "(van der Giessen 2011) instead of --q-per-terminal x terminals")
+    ap.add_argument("--hr", type=float, help="patient heart rate, bpm (default 67)")
+    ap.add_argument("--bp", help="patient cuff pressure SYS/DIA mmHg (default 120/80)")
+    ap.add_argument("--legacy-numerics", action="store_true",
+                    help="Params defaults instead of params.MEASURED_GEOMETRY (the "
+                         "3D-validated settings for extracted geometry)")
+    ap.add_argument("--outlet", choices=("coronary", "rcr"), default=None,
+                    help="outlet model (default params.APP_OUTLET_MODEL = coronary: "
+                         "intramyocardial pressure; rcr = plain 3-element Windkessel)")
     ap.add_argument("--out-json")
     ap.add_argument("--python", action="store_true",
                     help="force the reference solver (for comparison)")
     a = ap.parse_args()
 
+    if a.flow_from_calibre:
+        from coronary1d.windkessel import rest_flow_from_calibre
+        items = json.load(open(a.tree))["vessels"]
+        n_term = sum(1 for v in items if not any(w.get("parent") == v["name"] for w in items))
+        q_cal = rest_flow_from_calibre(items)
+        a.q_per_terminal = q_cal / max(n_term, 1)
+        print(f"rest flow from root calibre: {q_cal:.2f} mL/s over {n_term} terminals")
+    from coronary1d.params import MEASURED_GEOMETRY, patient_params
+    extra = {} if a.legacy_numerics else dict(MEASURED_GEOMETRY)
+    extra.update(patient_params(a.hr, a.bp))
+    from coronary1d.params import APP_OUTLET_MODEL
+    from coronary1d.windkessel import pim_scale_by_side
+    extra["outlet_model"] = a.outlet or APP_OUTLET_MODEL
+    if extra["outlet_model"] == "coronary":
+        extra["pim_scale_by_vessel"] = pim_scale_by_side(json.load(open(a.tree))["vessels"])
     par, V, net, pa_fun, T, p_mean, wk, q_total = setup(
-        a.tree, a.q_per_terminal, a.flow_exponent, a.taper_grad_len_mm * 1e-3)
+        a.tree, a.q_per_terminal, a.flow_exponent, a.taper_grad_len_mm * 1e-3,
+        extra=extra)
+    print("numerics: " + ("Params defaults (--legacy-numerics)" if a.legacy_numerics else
+                          "3D-validated for extracted geometry (params.MEASURED_GEOMETRY)"))
+    print(f"aortic pressure: {par.p_sys_mmhg:.0f}/{par.p_dia_mmhg:.0f} mmHg at "
+          f"{60.0 / par.period:.0f} bpm" + ("" if (a.hr or a.bp) else
+                                         "  (generic: pass --bp SYS/DIA --hr BPM)"))
+    print(f"outlets: {par.outlet_model}")
     nsteps, dt = step_count(net, par, T)
     nles = sum(len(v.stenoses) for v in V.values())
 
@@ -106,9 +139,6 @@ def main():
     imb = 100 * abs(qin - qout) / max(abs(qin), 1e-30)
     print(f"\nmass balance: inlet {qin * 1e6:.4f}  outlet {qout * 1e6:.4f} mL/s  "
           f"-> {imb:.2f}%" + ("   <-- LARGE, flows are not trustworthy" if imb > 5 else ""))
-    if imb > 5 and not par.conservative_smooth:
-        print("  try Params(conservative_smooth=True): measured 19.2% -> 2.6% on "
-              "extracted geometry")
 
     nz = res["noise"]
     if nz["max_mmhg"] > par.noise_warn_mmhg:
@@ -130,6 +160,10 @@ def main():
     f = [d["ffr_distal"] for d in S["vessels"].values()]
     print(f"\nFFR range {min(f):.4f} .. {max(f):.4f}   "
           f"{sum(1 for v in f if v <= 0.80)}/{len(f)} vessels at or below 0.80")
+    from coronary1d.ffr import result_problems
+    problems = result_problems(S, imb)
+    if problems:
+        print("\nRESULT INVALID -- these numbers are not FFR:\n  " + "\n  ".join(problems))
 
     if a.out_json:
         os.makedirs(os.path.dirname(os.path.abspath(a.out_json)), exist_ok=True)
@@ -137,6 +171,7 @@ def main():
             json.dump({"source": os.path.basename(a.tree),
                        "pa_mean_mmhg": S["pa_mean_mmhg"],
                        "converged": bool(S["hyperemia_converged"]),
+                       "valid": not problems, "problems": problems,
                        "solver": "native" if use_native else "python",
                        "ffr_distal": {n: d["ffr_distal"] for n, d in S["vessels"].items()},
                        "n_lesions": {n: len(d["stenoses"]) for n, d in S["vessels"].items()},
@@ -155,7 +190,7 @@ def main():
                        "waves": _waves(res, net, par)},
                       fh, indent=1)
         print(f"\nwrote {a.out_json}")
-    return 0
+    return 3 if problems else 0
 
 
 if __name__ == "__main__":

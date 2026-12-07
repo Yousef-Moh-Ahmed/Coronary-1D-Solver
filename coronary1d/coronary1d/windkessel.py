@@ -11,6 +11,59 @@ def _int_r4(ra, rb, n=64):
     return _trapz(1 / r ** 4, x)   # times L
 
 
+# Calibration of the calibre rule, TRIED AND REJECTED (kept at 1.0). Against the 14 VMR
+# Kawasaki FSI simulations the law delivers a median 0.70x the 3D hyperemic flow (scale
+# needed 1.43, IQR 1.15-1.63; leave-one-out 1.42-1.45). Applied with leave-one-out in
+# predict mode it did NOT improve FFR: hyperemia median |e| 0.059 -> 0.055 but mean
+# 0.073 -> 0.085, rest 0.032 -> 0.037; it made 6/16 vessels of the healthy
+# svCoronaryNormal read <= 0.80 (0/16 at 1.0); on the Carson 2019 invasive-FFR benchmark
+# MAD 0.094 -> 0.087 only. The per-patient need spans 0.55-2.34x: the calibre law's
+# error is patient-specific, so a global factor fixes the median flow and hurts the
+# patients already over-flowed. A better flow model (not a scale) is the open item.
+CALIBRE_FLOW_SCALE = 1.0
+
+
+def rest_flow_from_calibre(items, scale=CALIBRE_FLOW_SCALE):
+    """Total resting coronary flow (mL/s) from the calibre of each root vessel, times
+    `scale` (CALIBRE_FLOW_SCALE, 1.0: see the note above it).
+
+    Q = 1.43 d^2.55 mL/min, d in mm (van der Giessen et al. 2011, J Biomech, measured
+    in human coronaries); d is the median diameter over the root's proximal third, so an
+    ostial flare does not count. The alternative -- a fixed flow per terminal -- grows
+    with the number of outlets an extractor finds, not with the anatomy: on
+    svCoronaryNormal it put 12-15 mL/s of hyperemic flow through a 2.7 mm LM and read
+    a normal model down to FFR 0.79.
+    """
+    q = 0.0
+    for it in items:
+        if it.get("parent") is None:
+            r = np.asarray(it["radius_profile_cm"], float) * 10.0
+            d = 2.0 * float(np.median(r[: max(3, len(r) // 3)]))
+            q += 1.43 * d ** 2.55 / 60.0
+    return q * scale
+
+
+RIGHT_SIDED = ("RCA", "AM", "PDA", "PL", "RV")
+
+
+def pim_scale_by_side(items, right=0.30):
+    """{vessel: pim_scale} for the coronary outlet: right-sided vessels (RCA lineage, by
+    anatomical name) sit in the RV wall and feel ~0.30 of LV pressure (cort.dat of VMR
+    0069: 9.96/33.17 = 0.300); everything else 1.0. Trees with only topological names
+    (Tree1, Tree2: frame unknown) cannot be sided and stay at 1.0."""
+    by = {v["name"]: v for v in items}
+    out = {}
+    for v in items:
+        m, sc = v["name"], 1.0
+        while m is not None:
+            if m.upper().startswith(RIGHT_SIDED):
+                sc = right
+                break
+            m = by[m].get("parent")
+        out[v["name"]] = sc
+    return out
+
+
 def calibrate_outlets(net, par, p_mean, q_total=None):
     """Returns dict terminal-seg-index -> dict(R1,R2rest,Rtot_rest,C,Q_rest)."""
     q_total = par.q_rest_total if q_total is None else q_total

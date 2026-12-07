@@ -9,6 +9,13 @@ vein graft disease). Sizes range from ~0.5 MB (geometry only) to ~350 MB (with i
     python tools/fetch_vmr.py --list-coronary
     python tools/fetch_vmr.py 0250_H_CORO_CAD --out vmr/
     python tools/fetch_vmr.py --smallest-cad 3 --out vmr/
+    python tools/fetch_vmr.py 0171_H_CORO_KD --results 3D_FSI_HYPER_VTP,3D_FSI_REST_VTP
+
+Each result goes to vmr/<MODEL>_<SIM>/ (rest and hyperemia used to share
+<MODEL>_results/, so whichever came second was silently never extracted). Downloads
+stream to a .part file and are renamed only when complete, so an interrupted download
+is never mistaken for a finished one; result zips are deleted after extraction unless
+--keep-zip.
 """
 import argparse
 import csv
@@ -16,6 +23,7 @@ import io
 import os
 import sys
 import urllib.request
+import urllib.error
 import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -32,6 +40,62 @@ def _get(url, timeout=120):
     req = urllib.request.Request(url, headers=UA)
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read()
+
+
+def _fetch(url, path, timeout=60, retries=20, log=print):
+    """Stream url to path via path.part (archives run to 6 GB: never in memory).
+
+    Resumes: an existing .part is continued with an HTTP Range request, and a stalled
+    connection (no bytes for `timeout` s -- seen on this server with several parallel
+    downloads, where a socket sat at 0 B/s indefinitely) is dropped and resumed, up to
+    `retries` times. The result is renamed only once its size equals the server's total,
+    so a .part file is never mistaken for a finished archive."""
+    import shutil
+    import time
+    part = path + ".part"
+    total = None
+    for attempt in range(retries + 1):
+        have = os.path.getsize(part) if os.path.exists(part) else 0
+        if total is not None and have >= total:
+            break
+        hdr = dict(UA)
+        if have:
+            hdr["Range"] = f"bytes={have}-"
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=hdr),
+                                        timeout=timeout) as r:
+                if have and r.status == 206:
+                    cr = r.headers.get("Content-Range", "")       # bytes a-b/total
+                    total = int(cr.rsplit("/", 1)[1]) if "/" in cr else None
+                    mode = "ab"
+                else:                                             # full body from 0
+                    cl = r.headers.get("Content-Length")
+                    total = int(cl) if cl else None
+                    mode, have = "wb", 0
+                with open(part, mode) as f:
+                    shutil.copyfileobj(r, f, 1 << 22)
+        except urllib.error.HTTPError as e:
+            if e.code == 416 and have:                            # already complete
+                total = have
+                break
+            raise
+        except (OSError, TimeoutError) as e:                      # stall / reset: resume
+            if attempt == retries:
+                raise
+            log(f"  connection lost at {os.path.getsize(part) / 1e6:.0f} MB "
+                f"({type(e).__name__}); resuming")
+            time.sleep(min(5 * (attempt + 1), 30))
+            continue
+        if total is None or os.path.getsize(part) >= total:
+            break
+    size = os.path.getsize(part)
+    if total is not None and size != total:
+        raise IOError(f"{url}: got {size} of {total} bytes")
+    os.replace(part, path)
+
+
+def result_dir(out_dir, model, sim):
+    return os.path.join(out_dir, f"{model}_{sim}")
 
 
 def index():
@@ -57,9 +121,7 @@ def download(name, out_dir, extract=True):
     if not os.path.exists(zpath):
         url = DL.format(name)
         print(f"  downloading {url}")
-        data = _get(url, timeout=900)
-        with open(zpath, "wb") as f:
-            f.write(data)
+        _fetch(url, zpath)
     print(f"  {name}.zip  {os.path.getsize(zpath) / 1e6:.1f} MB")
     if not extract:
         return zpath
@@ -89,7 +151,11 @@ def main():
     ap.add_argument("--list-coronary", action="store_true")
     ap.add_argument("--smallest-cad", type=int, metavar="N",
                     help="fetch the N smallest coronary-artery-disease models")
-    ap.add_argument("--results", metavar="SIM",
+    ap.add_argument("--keep-zip", action="store_true",
+                    help="keep result archives after extracting them")
+    ap.add_argument("--no-project", action="store_true",
+                    help="results only, skip the project archive")
+    ap.add_argument("--results", metavar="SIM[,SIM]",
                     help="also fetch a 3D reference result, e.g. 3D_FSI_HYPER_VTP. "
                          "This is the oracle PLAN.md Steps 3 and 7 need. Hyperemic "
                          "surface results are what FFR compares against; sizes run "
@@ -118,29 +184,33 @@ def main():
 
     for n in names:
         print(f"\n{n}")
-        download(n, a.out)
-        if a.results:
-            fn = f"{n}_{a.results}.zip"
+        if not a.no_project:
+            download(n, a.out)
+        for sim in (a.results.split(",") if a.results else []):
+            fn = f"{n}_{sim}.zip"
             url = DL_RESULTS.format(model=n, name=fn)
-            dest = os.path.join(a.out, f"{n}_results")
+            dest = result_dir(a.out, n, sim)
             zpath = os.path.join(a.out, fn)
+            if os.path.isdir(dest) and not os.path.exists(dest + ".incomplete"):
+                print(f"  {sim}: already extracted -> {dest}")
+                continue
             if not os.path.exists(zpath):
                 print(f"  downloading {url}")
                 try:
-                    with open(zpath, "wb") as f:
-                        f.write(_get(url, timeout=1800))
+                    _fetch(url, zpath)
                 except Exception as e:
                     print(f"  results unavailable: {type(e).__name__} {e}")
                     continue
             print(f"  {fn}  {os.path.getsize(zpath) / 1e6:.1f} MB")
-            if not os.path.isdir(dest):
-                with zipfile.ZipFile(zpath) as z:
-                    z.extractall(dest)
+            open(dest + ".incomplete", "w").close()
+            with zipfile.ZipFile(zpath) as z:
+                z.extractall(dest)
+            os.remove(dest + ".incomplete")
+            if not a.keep_zip:
+                os.remove(zpath)
             got = [os.path.relpath(os.path.join(dp, f), dest)
                    for dp, _, fns in os.walk(dest) for f in fns]
             print(f"  extracted -> {dest}  ({len(got)} files)")
-            for g in sorted(got)[:6]:
-                print(f"      {g}")
     return 0
 
 

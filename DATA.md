@@ -29,8 +29,7 @@ directory that holds VMR-derived files.
 | `coronary1d/trees/_v_vmr*.json`, `vmr0069_cmp.json` | extracted trees. Each carries `_args` (the exact extraction flags), `_units` and `_source_stl`. `_source_stl` is an absolute path on the original machine: provenance, not a dependency. | `tools/stl_to_tree.py` with the flags in `_args` |
 | `coronary1d/trees/vmr0069.json`, `vmr0171.json`, `vmr0250.json` | **older** extractions **without** provenance, kept because PLAN Step 3 cites them. Prefer the `_v_` versions. | not re-derivable exactly |
 | `coronary1d/trees/*_ffr.json` | cached solver results that `stl_viewer.py` reloads instantly | `stl_viewer.py` → 2. Solve FFR, or `coronary1d_rs/solve_native.py` |
-| `coronary1d/vmr/0069_H_CORO_KD/` | **trimmed**: only the boundary-condition files `compare_sv.py` reads (`solver.inp`, `cort.dat`, `rcrt.dat`, `*.svpre`, `inflow.flow`, cap surfaces) | full project via `fetch_vmr.py`, below |
-| `coronary1d_rs/sv0069_waves.json` | per-cap pressure and flow waveforms extracted from the 0069 3D FSI hyperemic result | `python sv_waveforms.py <results_dir> <project_dir> --out sv0069_waves.json` |
+| `coronary1d/vmr/0069_H_CORO_KD/` | **trimmed**: only the boundary-condition files (`solver.inp`, `cort.dat`, `rcrt.dat`, `*.svpre`, `inflow.flow`, cap surfaces); `tools/vmr_bcs.py` reads them | full project via `fetch_vmr.py`, below |
 
 ## Real anatomy: other
 
@@ -39,19 +38,38 @@ directory that holds VMR-derived files.
 | `coronary1d/svCoronaryNormal.stl` | SimVascular healthy coronary model, user-supplied. **Units cm.** The only real case with a known answer (FFR ≈ 1.0 everywhere). Exact upstream source not recorded: confirm its licence before using it outside research. |
 | `coronary1d/trees/_v_svCoronaryNormal.json`, `svnorm.json`, `_svnorm_fine.json` | extractions of it at different settings, each with `_args` |
 
+## Invasive FFR: Carson et al. 2019 benchmark (not committed; ~941 MB)
+
+The only public set found with **invasive FFR** and segmented coronary surfaces: 10
+patients, 14 lesions, surface STLs in CT (DICOM LPS) mm coordinates, HR/BP, physicians'
+sketches of the measurement sites. Carson J.M. et al., Int J Numer Meth Biomed Eng 2019
+(PMC6851543); data https://doi.org/10.6084/m9.figshare.8047742.v2. The figshare record
+states **no licence**: keep it local and cite the paper.
+
+```
+mkdir ffr_benchmark && cd ffr_benchmark
+curl -L -C - -o data_files.zip https://ndownloader.figshare.com/files/14994971
+unzip -q data_files.zip "Supplementary Material/1D Meshes/*" "Supplementary Material/Clinical_Data/*"
+mv "Supplementary Material" data
+cd ../coronary1d && python tools/benchmark_ffr.py --data "../ffr_benchmark/data/1D Meshes" --work /tmp/bench
+```
+(The zip's `3D Meshes/*.vtk` volume meshes, 2 GB unpacked, are not needed.)
+
 ## Not committed: download when needed (~600 MB)
 
 ```
 cd coronary1d
 python tools/fetch_vmr.py --list-coronary                              # 87 models
-python tools/fetch_vmr.py 0069_H_CORO_KD --results 3D_FSI_HYPER_VTP --out vmr
-python tools/fetch_vmr.py 0171_H_CORO_KD --results 3D_FSI_HYPER_VTP --out vmr
+python tools/fetch_vmr.py 0069_H_CORO_KD --results 3D_FSI_HYPER_VTP,3D_FSI_REST_VTP --out vmr
+python tools/fetch_vmr.py 0171_H_CORO_KD --results 3D_FSI_HYPER_VTP,3D_FSI_REST_VTP --out vmr
 python tools/fetch_vmr.py 0250_H_CORO_CAD --out vmr
 ```
 
-`vmr/` is git-ignored except for the trimmed 0069 boundary-condition bundle. The full
-3D results archive is needed only to re-extract `sv0069_waves.json`, or for
-`compare_sv.py --sv-ostium`.
+`vmr/` is git-ignored except for the trimmed 0069 boundary-condition bundle. Results go
+to `vmr/<MODEL>_<SIM>/` and are what `tools/validate_3d.py` scores against: 14 Kawasaki
+models have hyperemic FSI results (0068-0070, 0074, 0169-0178), 13 also rest (not 0172).
+`*_VTP` (surface, 60-310 MB) gives pressure and cap flows; `*_VTU` (volume, 0.3-6 GB) is
+needed only for section velocity. Downloads resume after a dropped connection.
 
-Also not committed: scratch outputs (`coronary1d_rs/_in_*.json`, `_out_*.json`), sweep
+Also not committed: sweep
 directories, and the Rust build (`coronary1d_rs/target/`).

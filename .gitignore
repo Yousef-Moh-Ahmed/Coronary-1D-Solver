@@ -5,7 +5,10 @@ __pycache__/
 .venv/
 *.pyc
 
-# scratch solver I/O written by bridge.run_native on every call
+# invasive-FFR benchmark download (no stated licence; see DATA.md)
+ffr_benchmark/
+
+# scratch solver I/O written by OLDER versions of bridge.run_native (now a temp dir)
 coronary1d_rs/_in_*.json
 coronary1d_rs/_out_*.json
 

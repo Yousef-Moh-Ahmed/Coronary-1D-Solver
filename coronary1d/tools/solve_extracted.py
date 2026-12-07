@@ -6,6 +6,8 @@ Differences from run_ffr.py, both required for measured (as opposed to analytic)
   * taper_grad_len = 2e-3   -- robust dr/dx; see Params
   * q_total scaled to the number of terminals, so per-terminal flow stays physiological
     rather than inheriting a whole-heart value on a partial tree
+  * params.MEASURED_GEOMETRY (profile smoothing, steep-taper refinement, zeta=9
+    friction), validated against two VMR 3D results; --legacy-numerics turns it off
 """
 import argparse
 import json
@@ -30,7 +32,16 @@ def main():
     ap.add_argument("--q-per-terminal", type=float, default=Q_PER_TERMINAL * 1e6,
                     help="resting mL/s per terminal (default 0.55)")
     ap.add_argument("--taper-grad-len-mm", type=float, default=2.0)
-    ap.add_argument("--out-json", help="write per-vessel FFR here, for compare_3d.py")
+    ap.add_argument("--flow-from-calibre", action="store_true",
+                    help="total resting flow from the root vessels' calibre "
+                         "(van der Giessen 2011) instead of --q-per-terminal x terminals")
+    ap.add_argument("--out-json", help="write per-vessel FFR here (the viewer reads it)")
+    ap.add_argument("--outlet", choices=("coronary", "rcr"), default=None,
+                    help="outlet model (default params.APP_OUTLET_MODEL = coronary)")
+    ap.add_argument("--hr", type=float, help="patient heart rate, bpm (default 67)")
+    ap.add_argument("--bp", help="patient cuff pressure SYS/DIA mmHg (default 120/80)")
+    ap.add_argument("--legacy-numerics", action="store_true",
+                    help="Params defaults instead of params.MEASURED_GEOMETRY")
     ap.add_argument("--vmr-bcs", metavar="PROJECT",
                     help="VMR project whose boundary conditions to adopt. Each terminal "
                          "is matched to the nearest coronary cap and given that outlet's "
@@ -45,14 +56,26 @@ def main():
     leaves = [v["name"] for v in items
               if not any(w.get("parent") == v["name"] for w in items)]
     roots = [v["name"] for v in items if v.get("parent") is None]
+    if a.flow_from_calibre:
+        from coronary1d.windkessel import rest_flow_from_calibre
+        a.q_per_terminal = rest_flow_from_calibre(items) / max(len(leaves), 1)
     qt = a.q_per_terminal * 1e-6 * len(leaves)
     print(f"{os.path.basename(a.tree)}: {len(items)} vessels, {len(roots)} root(s), "
           f"{len(leaves)} terminal(s)")
     print(f"q_total = {qt * 1e6:.2f} mL/s at rest "
           f"({a.q_per_terminal:.2f} mL/s per terminal)\n")
 
+    from coronary1d.params import MEASURED_GEOMETRY, patient_params
     par = Params(flow_exponent=a.flow_exponent,
-                 taper_grad_len=a.taper_grad_len_mm * 1e-3)
+                 taper_grad_len=a.taper_grad_len_mm * 1e-3,
+                 **({} if a.legacy_numerics else MEASURED_GEOMETRY),
+                 **patient_params(a.hr, a.bp))
+    from coronary1d.params import APP_OUTLET_MODEL
+    par.outlet_model = a.outlet or APP_OUTLET_MODEL
+    if par.outlet_model == "coronary":
+        from coronary1d.windkessel import pim_scale_by_side
+        par.pim_scale_by_vessel = pim_scale_by_side(items)
+    print(f"outlets: {par.outlet_model}")
 
     if a.vmr_bcs:
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -123,6 +146,12 @@ def main():
           f"{(ffrs <= 0.80).sum()}/{len(ffrs)} vessels at or below 0.80")
     if ffrs.max() > 1.05 or ffrs.min() < 0.05:
         print("  ! implausible FFR -- check the extracted geometry before trusting this")
+    from coronary1d.ffr import mass_imbalance_pct, result_problems
+    imb = mass_imbalance_pct(case["hyperemia"], case["net"])[0]
+    print(f"mass balance: {imb:.2f}% inlet-outlet")
+    problems = result_problems(S, imb)
+    if problems:
+        print("\nRESULT INVALID -- these numbers are not FFR:\n  " + "\n  ".join(problems))
 
     if a.out_json:
         os.makedirs(os.path.dirname(os.path.abspath(a.out_json)), exist_ok=True)
@@ -130,6 +159,7 @@ def main():
             json.dump({"source": os.path.basename(a.tree),
                        "pa_mean_mmhg": S["pa_mean_mmhg"],
                        "converged": bool(S["hyperemia_converged"]),
+                       "valid": not problems, "problems": problems,
                        "ffr_distal": {n: d["ffr_distal"] for n, d in S["vessels"].items()},
                        "n_lesions": {n: len(d["stenoses"]) for n, d in S["vessels"].items()},
                        # Per-point FFR along each vessel, so a viewer can colour the
@@ -146,6 +176,7 @@ def main():
                                    for n, d in S["vessels"].items()}},
                       f, indent=1)
         print(f"\nwrote {a.out_json}")
+    return 3 if problems else 0
 
 
 if __name__ == "__main__":

@@ -63,3 +63,41 @@ def summarize(case, par, vessels):
         rows[name] = d
     return dict(pa_mean_mmhg=Pa / MMHG, hyperemia_converged=res["converged"], numerical_noise=res["noise"],
                 cycles=res["cycles"], vessels=rows)
+
+
+def mass_imbalance_pct(res, net):
+    """|cycle-mean inlet - outlet flow| / inlet, %. Zero for an exact periodic solution."""
+    qm = res["q_mean"]
+    qin = sum(qm[net.first[s]] for s in net.roots)
+    qout = sum(qm[net.last[s]] for s in net.terminals)
+    return 100.0 * abs(qin - qout) / max(abs(qin), 1e-30), qin, qout
+
+
+def result_problems(S, imbalance_pct=None, ffr_lo=0.0, ffr_hi=1.10, max_imbalance=15.0):
+    """Reasons a solved case is NOT a result (empty list = plausible).
+
+    A converged run is not necessarily a physical one. VMR 0172 with 0.55 mL/s per
+    terminal: past ~16 mL/s hyperemic flow the solve jumped (cycle 6, outlet flow
+    +71%) to a periodic state with FFR -5.13 .. +4.68 and 25% mass imbalance, and
+    reported converged=True -- and the viewer would have coloured it. Mean pressure
+    above aortic by more than kinetic recovery (~5%) or below zero, or flow not
+    conserved, means the numbers are not FFR."""
+    out = []
+    vals = []
+    for n, d in S["vessels"].items():
+        vals.append((d["ffr_distal"], n))
+        vals.append((d["ffr_min"], n))
+        vals += [(float(v), n) for v in (d.get("centerline") or {}).get("ffr", [])]
+    if vals:
+        lo, hi = min(vals), max(vals)
+        if lo[0] < ffr_lo:
+            out.append(f"pressure ratio {lo[0]:.3f} in {lo[1]} (mean pressure below zero)")
+        if hi[0] > ffr_hi:
+            out.append(f"pressure ratio {hi[0]:.3f} in {hi[1]} (distal mean pressure "
+                       f"{100 * (hi[0] - 1):.0f}% above aortic)")
+    if not S.get("pa_mean_mmhg", 1.0) > 0:
+        out.append("aortic mean pressure not positive")
+    if imbalance_pct is not None and imbalance_pct > max_imbalance:
+        out.append(f"mass imbalance {imbalance_pct:.1f}% (> {max_imbalance:.0f}%)")
+    return out
+
