@@ -32,7 +32,9 @@ def cases(quick):
     for d in ("examples", "generated_trees"):
         out += sorted(glob.glob(os.path.join(PROJ, d, "tree_*.json")))
     for p in sorted(glob.glob(os.path.join(PROJ, "trees", "_v_*.json"))):
-        if not p.endswith("_ffr.json"):
+        # results and sidecars are not trees: _graph.json (stlprep naming evidence),
+        # _inlet.json (stl_viewer's remembered inlet-pressure CSV)
+        if not p.endswith(("_ffr.json", "_graph.json", "_inlet.json")):
             out.append(p)
     seen, uniq = set(), []
     for p in out:

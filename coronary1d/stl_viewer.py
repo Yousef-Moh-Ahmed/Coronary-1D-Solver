@@ -102,6 +102,9 @@ class Viewer(BASE):
         # patient inputs; empty = generic 120/80 mmHg at 67 bpm
         self.hr = tk.StringVar(value="")
         self.bp = tk.StringVar(value="")
+        # measured inlet pressure (coronary1d.inlet_csv summary dict) or None = generic
+        # HR/BP waveform; remembered per tree in trees/_v_<stem>_inlet.json
+        self.inlet = None
         # cardiac cycles per solve, prefilled from the Params defaults (min_cycles /
         # max_cycles): the solver stops at the first cycle >= min whose outlet-flow
         # change is below Params.tol, or at max regardless (then converged=False)
@@ -186,9 +189,11 @@ class Viewer(BASE):
         ttk.Checkbutton(ctl, text="flow from vessel size",
                         variable=self.calibre_flow).pack(side="left")
         ttk.Label(ctl, text="HR").pack(side="left", padx=(8, 2))
-        ttk.Entry(ctl, textvariable=self.hr, width=4).pack(side="left")
+        self.hr_entry = ttk.Entry(ctl, textvariable=self.hr, width=4)
+        self.hr_entry.pack(side="left")
         ttk.Label(ctl, text="BP").pack(side="left", padx=(6, 2))
-        ttk.Entry(ctl, textvariable=self.bp, width=7).pack(side="left")
+        self.bp_entry = ttk.Entry(ctl, textvariable=self.bp, width=7)
+        self.bp_entry.pack(side="left")
         ttk.Label(ctl, text="cycles min").pack(side="left", padx=(6, 2))
         ttk.Entry(ctl, textvariable=self.min_cycles, width=3).pack(side="left")
         ttk.Label(ctl, text="max").pack(side="left", padx=(4, 2))
@@ -199,6 +204,18 @@ class Viewer(BASE):
         self.btn_ffr = ttk.Button(ctl, text="2 · Solve FFR", style="Go.TButton",
                                   command=self._run_ffr, state="disabled")
         self.btn_ffr.pack(side="left", padx=4)
+
+        # inlet pressure source, directly under the HR/BP boxes it replaces
+        inl = ttk.Frame(self); inl.pack(fill="x", **pad)
+        ttk.Label(inl, text="inlet pressure", style="Muted.TLabel").pack(side="left")
+        ttk.Button(inl, text="Import inlet pressure (CSV)…",
+                   command=self._import_inlet).pack(side="left", padx=(6, 4))
+        self.btn_generic = ttk.Button(inl, text="Use generic inlet",
+                                      command=self._use_generic_inlet, state="disabled")
+        self.btn_generic.pack(side="left", padx=4)
+        self.inlet_note = ttk.Label(inl, text="generic HR/BP waveform",
+                                    style="Muted.TLabel")
+        self.inlet_note.pack(side="left", padx=8)
 
         ext = ttk.Frame(self); ext.pack(fill="x", **pad)
         ttk.Label(ext, text="frame", style="Muted.TLabel").pack(side="left")
@@ -314,6 +331,7 @@ class Viewer(BASE):
         self._autoselect_units()
         self._show_extent()
         self._offer_cached()
+        self._load_inlet_sidecar()
         self._draw()
         self._set_status("ready — confirm units, then Extract tree")
 
@@ -470,10 +488,99 @@ class Viewer(BASE):
             return native, "native"
         return os.path.join("tools", "solve_extracted.py"), "python"
 
+    # ------------------------------------------------------------ inlet pressure
+    def _inlet_sidecar(self):
+        """trees/_v_<stem>_inlet.json: the CSV chosen for this tree, or None (no STL)."""
+        if not self.stl_path.get():
+            return None
+        return os.path.join(ROOT, "trees", f"_v_{self._stem()}_inlet.json")
+
+    def _apply_inlet_state(self):
+        """Grey out HR/BP while a CSV supplies the inlet; they would be ignored."""
+        on = self.inlet is not None
+        for e in (self.hr_entry, self.bp_entry):
+            e.state(["disabled"] if on else ["!disabled"])
+        self.btn_generic.state(["!disabled"] if on else ["disabled"])
+        self.inlet_note.config(
+            text=(f"inlet from CSV: {os.path.basename(self.inlet['path'])}  "
+                  f"(HR/BP ignored)") if on else "generic HR/BP waveform",
+            foreground=ACCENT if on else MUTED)
+
+    def _say_inlet(self, info):
+        from coronary1d.inlet_csv import describe
+        for line in describe(info):
+            self._say("  " + line)
+
+    def _import_inlet(self):
+        p = filedialog.askopenfilename(
+            title="Inlet pressure CSV (time_s, pressure_mmHg)",
+            filetypes=[("CSV", "*.csv"), ("all", "*.*")])
+        if not p:
+            return
+        from coronary1d.inlet_csv import InletCSVError, validate_inlet_csv
+        try:
+            info = validate_inlet_csv(p)
+        except InletCSVError as e:
+            self._say(f"\n  ⚠ inlet CSV rejected ({os.path.basename(p)}): {e}")
+            self._say("    inlet unchanged: " + (os.path.basename(self.inlet["path"])
+                                                 if self.inlet else "generic HR/BP"))
+            return
+        self.inlet = info
+        self._say("\n  inlet pressure set")
+        self._say_inlet(info)
+        side = self._inlet_sidecar()
+        if side:
+            try:
+                with open(side, "w") as fh:
+                    json.dump({"inlet_csv": info["path"]}, fh, indent=1)
+                self._say(f"  remembered for this tree in {os.path.basename(side)}")
+            except OSError as e:
+                self._say(f"  ⚠ could not save {side}: {e} (applies to this session only)")
+        else:
+            self._say("  no STL open: applies to this session only")
+        self._apply_inlet_state()
+
+    def _use_generic_inlet(self):
+        self.inlet = None
+        side = self._inlet_sidecar()
+        if side and os.path.exists(side):
+            os.remove(side)                      # absent sidecar = generic
+        self._say("\n  inlet pressure: generic HR/BP waveform")
+        self._apply_inlet_state()
+
+    def _load_inlet_sidecar(self):
+        """Restore this tree's inlet choice. Always resets first, so one tree's CSV can
+        never carry over to the next STL. A moved or now-invalid file falls back to the
+        generic inlet with a warning; the sidecar is left as is."""
+        self.inlet = None
+        side = self._inlet_sidecar()
+        if side and os.path.exists(side):
+            try:
+                p = json.load(open(side)).get("inlet_csv")
+            except (OSError, ValueError, AttributeError) as e:
+                p = None
+                self._say(f"  ⚠ unreadable {os.path.basename(side)} ({e}); generic inlet")
+            if p:
+                from coronary1d.inlet_csv import InletCSVError, validate_inlet_csv
+                try:
+                    self.inlet = validate_inlet_csv(p)
+                    self._say(f"  inlet CSV remembered for this tree "
+                              f"({os.path.basename(side)})")
+                    self._say_inlet(self.inlet)
+                except InletCSVError as e:
+                    self._say(f"  ⚠ remembered inlet CSV unusable: {e}")
+                    self._say("    falling back to the generic HR/BP inlet "
+                              "(Import it again, or Use generic inlet to forget it)")
+        self._apply_inlet_state()
+
     def _patient_args(self):
-        """--hr / --bp from the entry boxes; None (and a message) if one is invalid."""
+        """--hr / --bp from the entry boxes (or --inlet-csv when a CSV is loaded);
+        None (and a message) if one is invalid."""
         out = []
         hr, bp = self.hr.get().strip(), self.bp.get().strip()
+        if self.inlet is not None:
+            hr = bp = ""                         # greyed out; the CSV replaces them
+            out += ["--inlet-csv", self.inlet["path"]]
         try:
             if hr:
                 if not 30 <= float(hr) <= 220:
@@ -786,7 +893,10 @@ class Viewer(BASE):
             sec.tick_params(colors=MUTED, labelsize=6)
 
         pa = np.asarray(w["pa_mmhg"])
-        style(axs[0][0], "Inlet pressure (aortic)", "p [mmHg]")
+        # source of THIS result (solve wrote inlet_csv), not the current selection
+        src = (self.ffr or {}).get("inlet_csv")
+        style(axs[0][0], "Inlet pressure (aortic) — "
+              + (f"CSV {os.path.basename(src)}" if src else "generic HR/BP"), "p [mmHg]")
         axs[0][0].plot(t, pa, color=INK, lw=1.5)
         axs[0][0].axhline(pa.mean(), color=MUTED, ls="--", lw=0.7)
         axs[0][0].text(t[-1], pa.mean(), f" mean {pa.mean():.1f}", color=MUTED,

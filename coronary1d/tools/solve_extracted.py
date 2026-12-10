@@ -54,7 +54,22 @@ def main():
     ap.add_argument("--bc-units", default="cm", choices=["mm", "cm", "m"])
     ap.add_argument("--bc-condition", default="hyperemic", choices=["hyperemic", "rest"],
                     help="what condition the project's BC resistances represent")
+    ap.add_argument("--inlet-csv", metavar="PATH",
+                    help="measured inlet pressure, CSV time_s,pressure_mmHg (one cycle, "
+                         "header row). Replaces the synthetic waveform; --hr/--bp are "
+                         "ignored and the period comes from the CSV")
     a = ap.parse_args()
+
+    inlet = None
+    if a.inlet_csv:
+        from coronary1d.inlet_csv import InletCSVError, validate_inlet_csv
+        try:
+            inlet = validate_inlet_csv(a.inlet_csv)
+        except InletCSVError as e:
+            print(f"inlet CSV rejected: {e}", file=sys.stderr)
+            return 2
+        if a.hr or a.bp:
+            print("--hr/--bp ignored: inlet pressure comes from the CSV")
 
     items = json.load(open(a.tree))["vessels"]
     leaves = [v["name"] for v in items
@@ -70,10 +85,15 @@ def main():
           f"({a.q_per_terminal:.2f} mL/s per terminal)\n")
 
     from coronary1d.params import MEASURED_GEOMETRY, patient_params
+    if inlet is None:
+        pat = patient_params(a.hr, a.bp)
+    else:                               # LV systolic = CSV max, as patient_params does for BP
+        from coronary1d.inlet_csv import params_from_csv
+        pat = params_from_csv(inlet)
     par = Params(flow_exponent=a.flow_exponent,
                  taper_grad_len=a.taper_grad_len_mm * 1e-3,
                  **({} if a.legacy_numerics else MEASURED_GEOMETRY),
-                 **patient_params(a.hr, a.bp))
+                 **pat)
     from coronary1d.params import APP_OUTLET_MODEL
     par.outlet_model = a.outlet or APP_OUTLET_MODEL
     if a.min_cycles is not None:
@@ -84,6 +104,10 @@ def main():
         from coronary1d.windkessel import pim_scale_by_side
         par.pim_scale_by_vessel = pim_scale_by_side(items)
     print(f"outlets: {par.outlet_model}")
+    if inlet:
+        from coronary1d.inlet_csv import describe
+        print("\n".join(describe(inlet)))
+        print(f"LV systolic pressure from inlet CSV: {par.p_lv_sys_mmhg:.2f} mmHg")
 
     if a.vmr_bcs:
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -134,7 +158,8 @@ def main():
     V = load_tree(a.tree, par)
     nles = sum(len(v.stenoses) for v in V.values())
     print(f"detected {nles} lumped lesion(s)")
-    case = run_case(V, par, q_total=qt, do_rest=False, verbose=True)
+    case = run_case(V, par, pressure_csv=inlet["path"] if inlet else None,
+                    q_total=qt, do_rest=False, verbose=True)
     S = summarize(case, par, V)
 
     print(f"\nmean Pa {S['pa_mean_mmhg']:.1f} mmHg   cycles {S['cycles']}   "
@@ -166,8 +191,13 @@ def main():
 
     if a.out_json:
         os.makedirs(os.path.dirname(os.path.abspath(a.out_json)), exist_ok=True)
+        if inlet:                       # keys only exist for a CSV inlet
+            from coronary1d.inlet_csv import result_keys
+            inlet_keys = result_keys(inlet)
+        else:
+            inlet_keys = {}
         with open(a.out_json, "w") as f:
-            json.dump({"source": os.path.basename(a.tree),
+            json.dump({"source": os.path.basename(a.tree), **inlet_keys,
                        "pa_mean_mmhg": S["pa_mean_mmhg"],
                        "converged": bool(S["hyperemia_converged"]),
                        "valid": not problems, "problems": problems,

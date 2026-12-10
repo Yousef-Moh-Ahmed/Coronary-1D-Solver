@@ -179,15 +179,18 @@ def run_native(net, par, wk, pa_fun, period, p_mean, tag="run", quiet=False,
     )
 
 
-def setup(tree_path, q_per_terminal, flow_exponent, taper, inlet="static", extra=None):
+def setup(tree_path, q_per_terminal, flow_exponent, taper, inlet="static", extra=None,
+          pressure_csv=None):
     """Build everything the solver needs. q_per_terminal (mL/s) sets the total, which is
     how solve_extracted.py scales flow when no patient measurement is available.
-    extra: further Params overrides (e.g. params.MEASURED_GEOMETRY), applied last."""
+    extra: further Params overrides (e.g. params.MEASURED_GEOMETRY), applied last.
+    pressure_csv: measured inlet pressure (time_s,pressure_mmHg; one cycle) instead of
+    the synthetic waveform; the period T then comes from the CSV, not par.period."""
     kw = dict(flow_exponent=flow_exponent, taper_grad_len=taper, inlet_pressure=inlet)
     kw.update(extra or {})
     par = Params(**kw)
     V = load_tree(tree_path, par)
-    pa_fun, T, p_mean = aortic_pressure_fun(par, None)
+    pa_fun, T, p_mean = aortic_pressure_fun(par, pressure_csv)
     net = Network(V, par)
     q_total = q_per_terminal * 1e-6 * len(net.terminals)
     wk_rest = calibrate_outlets(net, par, p_mean, q_total)
