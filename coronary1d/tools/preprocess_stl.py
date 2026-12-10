@@ -54,6 +54,9 @@ def main():
                     help="warn instead of failing on non-manifold edges / odd extents")
     ap.add_argument("--no-auto-open", dest="auto_open", action="store_false",
                     help="do not open closed ends (use only the holes already there)")
+    ap.add_argument("--workers", type=int, default=d.workers,
+                    help="processes for cross-section slicing: 0 = cpu_count-1, "
+                         "1 = serial (same result either way)")
     ap.add_argument("--out-dir", default="trees")
     ap.add_argument("--stem", help="output file stem (default: STL file name)")
     a = ap.parse_args()

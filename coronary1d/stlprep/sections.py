@@ -53,12 +53,18 @@ def _local_mesh(mesh_mm, p, radius):
     return mesh_mm.submesh([idx], append=True, repair=False)
 
 
-def _slice_area(mesh_mm, p, t, r_hint=None):
+def _slice_area(mesh_mm, p, t, r_hint=None, _subs=None):
     """Area of the cross-section through p normal to t.
 
     Sections a LOCAL sub-mesh and grows the neighbourhood until the polygon fits well
     inside it -- a fixed radius would silently clip a wide section and under-report the
     area, which through 1/r^4 is exactly the error this pipeline cannot afford.
+
+    _subs: optional dict {radius: sub-mesh} shared by all cuts through the SAME point p
+    (perpendicular_areas' straight + tilted cuts). Each neighbourhood is then built once
+    per point instead of once per cut; the sub-mesh for a given radius is the same
+    object either way, so the area is identical. Measured on combined_binary.stl (550k
+    faces): rebuilding it was 48% of the extraction.
     """
     from shapely.geometry import Point
     sec = None
@@ -69,7 +75,12 @@ def _slice_area(mesh_mm, p, t, r_hint=None):
     for _ in range(4):
         if not np.isfinite(r0):
             break
-        sub = _local_mesh(mesh_mm, p, r0)
+        if _subs is None:
+            sub = _local_mesh(mesh_mm, p, r0)
+        else:
+            if r0 not in _subs:
+                _subs[r0] = _local_mesh(mesh_mm, p, r0)
+            sub = _subs[r0]
         if sub is not None:
             sec = sub.section(plane_origin=p, plane_normal=t)
         if sec is not None:
@@ -126,8 +137,9 @@ def perpendicular_areas(mesh_mm, pts, tans, refine=True, tilt_deg=6.0, n_tilt=4,
     areas = np.full(len(pts), np.nan)
     for i, (p, t) in enumerate(zip(pts, tans)):
         rh = None if r_hint is None else float(r_hint[i])
+        subs = {}                         # this point's neighbourhoods, by radius
         try:
-            best = _slice_area(mesh_mm, p, t, rh)
+            best = _slice_area(mesh_mm, p, t, rh, subs)
             if refine and np.isfinite(best):
                 a = np.array([0.0, 0.0, 1.0])
                 if abs(np.dot(a, t)) > 0.9:
@@ -142,7 +154,7 @@ def perpendicular_areas(mesh_mm, pts, tans, refine=True, tilt_deg=6.0, n_tilt=4,
                     for e in (e1, e2):
                         tt = t * np.cos(rad) + e * np.sin(rad)
                         tt /= np.linalg.norm(tt)
-                        A = _slice_area(mesh_mm, p, tt, rh)
+                        A = _slice_area(mesh_mm, p, tt, rh, subs)
                         if np.isfinite(A) and A < best:
                             best = A
             areas[i] = best
@@ -152,6 +164,74 @@ def perpendicular_areas(mesh_mm, pts, tans, refine=True, tilt_deg=6.0, n_tilt=4,
                 SLICE_ERRS.get(f"{type(e).__name__}: {str(e)[:70]}", 0) + 1
             continue
     return areas
+
+
+# ---------------------------------------------------------------- parallel slicing
+#: Below this many points a process pool costs more to start (Windows spawns: each
+#: worker re-imports trimesh/scipy/shapely and receives the mesh) than it saves.
+PARALLEL_MIN_POINTS = 256
+_WORKER_MESH = None
+
+
+def _pool_init(vertices, faces):
+    """Worker initializer: rebuild the mesh ONCE per worker from its exact arrays."""
+    global _WORKER_MESH
+    import trimesh
+    _WORKER_MESH = trimesh.Trimesh(vertices=vertices, faces=faces, process=False)
+
+
+def _pool_chunk(task):
+    """One chunk of points in a worker -> (areas, SLICE_STATS delta, SLICE_ERRS delta)."""
+    pts, tans, refine, r_hint = task
+    s0, e0 = dict(SLICE_STATS), dict(SLICE_ERRS)
+    areas = perpendicular_areas(_WORKER_MESH, pts, tans, refine=refine, r_hint=r_hint)
+    ds = {k: SLICE_STATS[k] - s0.get(k, 0) for k in SLICE_STATS}
+    de = {k: v - e0.get(k, 0) for k, v in SLICE_ERRS.items() if v != e0.get(k, 0)}
+    return areas, ds, de
+
+
+def resolve_workers(workers):
+    """0 -> cpu_count - 1 (at least 1); otherwise the number given."""
+    if workers and workers > 0:
+        return int(workers)
+    return max(1, (os.cpu_count() or 2) - 1)
+
+
+def perpendicular_areas_parallel(mesh_mm, pts, tans, refine=True, r_hint=None,
+                                 workers=0, log=print):
+    """perpendicular_areas over a process pool; same result, in the original order.
+
+    Each point's area depends only on the mesh and that point, so the points split into
+    independent chunks. The mesh goes to each worker once (initializer), not per task.
+    workers=1, or fewer than PARALLEL_MIN_POINTS points, runs the serial path; a pool
+    that fails to start falls back to it too. SLICE_STATS / SLICE_ERRS are summed back
+    from the workers so the counts read as they do serially.
+    """
+    n = len(pts)
+    w = resolve_workers(workers)
+    if w <= 1 or n < PARALLEL_MIN_POINTS:
+        return perpendicular_areas(mesh_mm, pts, tans, refine=refine, r_hint=r_hint)
+    from concurrent.futures import ProcessPoolExecutor
+    size = max(1, -(-n // (4 * w)))       # ~4 chunks per worker, for load balance
+    w = min(w, -(-n // size))
+    tasks = [(pts[i:i + size], tans[i:i + size], refine,
+              None if r_hint is None else r_hint[i:i + size]) for i in range(0, n, size)]
+    try:
+        with ProcessPoolExecutor(max_workers=w, initializer=_pool_init,
+                                 initargs=(np.asarray(mesh_mm.vertices),
+                                           np.asarray(mesh_mm.faces))) as ex:
+            results = list(ex.map(_pool_chunk, tasks))
+    except Exception as exc:
+        log(f"  parallel slicing unavailable ({type(exc).__name__}: {exc}); "
+            f"slicing serially")
+        return perpendicular_areas(mesh_mm, pts, tans, refine=refine, r_hint=r_hint)
+    log(f"  slicing {n} points on {w} worker processes ({len(tasks)} chunks)")
+    for _, ds, de in results:             # merged only once every chunk has succeeded
+        for k, v in ds.items():
+            SLICE_STATS[k] = SLICE_STATS.get(k, 0) + v
+        for k, v in de.items():
+            SLICE_ERRS[k] = SLICE_ERRS.get(k, 0) + v
+    return np.concatenate([a for a, _, _ in results])
 
 
 # ---------------------------------------------------------------- healthy reference

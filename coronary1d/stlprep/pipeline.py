@@ -37,6 +37,8 @@ class Config:
     strict: bool = True
     auto_open: bool = True              # find and cut open capped / closed vessel ends
     max_edge_mm: float = 0.5            # split longer triangle edges (0 = never); see run()
+    workers: int = 0                    # slicing processes: 0 = cpu_count-1, 1 = serial
+                                        # (speed only; the result is the same either way)
 
 
 @dataclass
@@ -148,7 +150,9 @@ def run(stl, cfg=None, out_dir=None, stem=None, log=print):
     if out_dir:
         src = stl if isinstance(stl, str) else "<in-memory mesh>"
         prov = {"_source_stl": os.path.abspath(src) if isinstance(stl, str) else src,
-                "_units": cfg.units, "_args": asdict(cfg)}
+                "_units": cfg.units,
+                # workers changes speed, not the result: kept out so outputs are identical
+                "_args": {k: v for k, v in asdict(cfg).items() if k != "workers"}}
         stem = stem or os.path.splitext(os.path.basename(src))[0]
         res.paths = write_all(G, loops, rep, prov, out_dir, stem)
         for k, p in res.paths.items():

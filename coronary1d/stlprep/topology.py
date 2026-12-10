@@ -223,8 +223,11 @@ def measure(G, mesh_mm, cfg, mis, log=print):
         node_r[n] = max(rs) if rs else 0.0
 
     stats = {"sections": 0, "measured": 0}
+    # windows first, then ALL edges' sections in one (pooled) call: a pool per edge
+    # would pay its start-up 40+ times. Same points, same order, same areas.
+    wins, todo = {}, []
     for u, v, e in G.edges(data=True):
-        s, pts = e["s"], e["pts"]
+        s = e["s"]
         # junction-zone exclusion: near a junction or ostium the plane cuts the merged
         # lumen; near an open end it grazes the rim
         lo = (cfg.junction_margin * node_r[u] if G.nodes[u]["kind"] in ("junction", "ostium")
@@ -233,17 +236,31 @@ def measure(G, mesh_mm, cfg, mis, log=print):
               else cfg.cap_margin * e["r_mis"][-1])
         win = (s >= lo) & (s <= s[-1] - hi)
         win &= ~_overlap_zone(G, (u, v), cfg.overlap_factor)
+        wins[(u, v)] = (lo, hi, win)
+        if e["region"] == "coronary" and win.any():
+            todo.append((u, v))
+    areas_of = {}
+    if todo:
+        P = [G.edges[k]["pts"][wins[k][2]] for k in todo]
+        Tn = [stt.tangents(G.edges[k]["pts"])[wins[k][2]] for k in todo]
+        Rh = [G.edges[k]["r_mis"][wins[k][2]] for k in todo]
+        flat = stt.perpendicular_areas_parallel(
+            mesh_mm, np.concatenate(P), np.concatenate(Tn), refine=cfg.refine,
+            r_hint=np.concatenate(Rh), workers=getattr(cfg, "workers", 0), log=log)
+        for k, a in zip(todo, np.split(flat, np.cumsum([len(p) for p in P])[:-1])):
+            areas_of[k] = a
+
+    for u, v, e in G.edges(data=True):
+        s, pts = e["s"], e["pts"]
+        lo, hi, win = wins[(u, v)]
         e["v_prox"] = _end_vector(pts, s, True, min(s[-1] / 2, max(3.0, 2 * e["r_mis"][0])))
         e["v_dist"] = _end_vector(pts, s, False, min(s[-1] / 2, max(3.0, 2 * e["r_mis"][-1])))
         e["r_prox"] = float(_window_mean(e["r_mis"], s, lo, lo + 2.0))
         e["r_dist"] = float(_window_mean(e["r_mis"], s, s[-1] - hi - 2.0, s[-1] - hi))
 
         r_slice = np.full(len(s), np.nan)
-        if e["region"] == "coronary" and win.any():
-            tans = stt.tangents(pts)
-            areas = stt.perpendicular_areas(mesh_mm, pts[win], tans[win],
-                                            refine=cfg.refine, r_hint=e["r_mis"][win])
-            r_slice[win] = np.sqrt(areas / np.pi)
+        if (u, v) in areas_of:
+            r_slice[win] = np.sqrt(areas_of[(u, v)] / np.pi)
             stats["sections"] += int(win.sum())
         bad = ~(r_slice > cfg.min_radius_mm)
         # a section much wider than the inscribed sphere has cut a neighbouring branch or
