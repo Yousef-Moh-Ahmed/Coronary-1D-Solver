@@ -64,6 +64,43 @@ moved to `stlprep/sections.py`; the viewer has one extractor.
 4. 0178 Tree2: 3D loses ~2x the 1D friction along a 97 mm, ~1 mm diffuse vessel with
    matched flow (radii agree slice/MIS/caps; curvature not unusual). Not explained.
 
+### Review of the `jana` commits, merged 2026-12-11 (b19e1ca..4b542c9) -- follow-ups
+
+Merged as is. Checked on merge: 134 tests pass; native == Python (3.6e-14, and
+8e-13 mL/s with case BCs); viewer smoke test passes.
+- **End-flux correction** (`Params.end_flux_correction`, in MEASURED_GEOMETRY):
+  segment-end mass leak is gone (imbalance ~1e-11 %). Same 14-patient cohort and trees
+  as above: matched hyper median 0.0386 -> 0.0354, predict_calibre hyper 0.0553 ->
+  0.0543, rest 0.0319 -> 0.0295 (same patients both sides). Invasive benchmark
+  unchanged: MAD on the same 13 sites 0.0938 -> 0.0941, no site moved > 0.009.
+- **Case BCs** (`--bc-json`, `coronary1d/case_bc.py`): the outlet IS SimVascular's
+  coronary BC -- the circuit reduces to SV's (q, p, b) coefficients with b1 = Cim*Rv,
+  matching cort.dat (0068: 1.05581, 0074: 1.46189); on 0074 the 1D outlet flow follows
+  SV's exact periodic solution within 0.2% nrmse at all 9 outlets.
+- **Parallel slicing**: output bit-identical (svCoronaryNormal, VMR 0068, benchmark P1);
+  svCoronaryNormal 93.5 s -> 31.2 s (interleaved, 2 runs each); peak memory 2.7 ->
+  4.5 GB with 9 workers.
+
+**To do, in order:**
+1. **Replace the mass-imbalance validity check -- REQUIRED before trusting results.**
+   `ffr.result_problems` refused a run over 15% imbalance, and that was what caught
+   broken geometry (flared, overlapping junctions). With end_flux_correction the
+   imbalance is ~0 by construction, so the check can never fire: benchmark P4 (LM 1.9
+   mm), refused before, now shows FFR **0.995 against invasive 0.82** with no warning.
+   Needs a geometry-based check (junction flare / child radius vs parent, segment
+   shorter than its junction zones) that refuses P4 and passes the 14 VMR patients and
+   svCoronaryNormal. Also: VMR 0176 predict now trips the 1.10 ratio limit (1.11; its
+   error is unchanged, 0.183 -> 0.182) -- look at it with the new check.
+2. **Tests for the four new features** -- none were added: case_bc (loader errors,
+   pairing refusal, Pim curve), inlet_csv, end_flux_correction (segment conserves mass
+   on an analytic tree; Python == Rust), parallel slicing (== serial on a small mesh;
+   the serial fallback has never run).
+3. **Make the SimVascular comparison reproducible**: commit the SV -> case-BC converter
+   and one complete case. The test case (`cases/0066`) is not in the repo. The VMR
+   project BC files cannot stand in: their implied mean flows (p/Rtot) differ up to
+   2.6x from the published 3D results, so those results were run with other BCs.
+4. Cap the slicing workers by memory, not only by cores (8 GB machines).
+
 ### Session 2026-12-07 (a) — solver checked against 3D pressure + flow
 
 `tools/compare_3d_full.py` compares the pipeline with a VMR 3D result: it integrates
