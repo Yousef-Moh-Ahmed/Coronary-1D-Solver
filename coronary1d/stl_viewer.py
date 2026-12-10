@@ -102,6 +102,12 @@ class Viewer(BASE):
         # patient inputs; empty = generic 120/80 mmHg at 67 bpm
         self.hr = tk.StringVar(value="")
         self.bp = tk.StringVar(value="")
+        # cardiac cycles per solve, prefilled from the Params defaults (min_cycles /
+        # max_cycles): the solver stops at the first cycle >= min whose outlet-flow
+        # change is below Params.tol, or at max regardless (then converged=False)
+        from coronary1d.params import Params
+        self.min_cycles = tk.StringVar(value=str(Params.min_cycles))
+        self.max_cycles = tk.StringVar(value=str(Params.max_cycles))
         # ONE extractor: stlprep (Voronoi medial axis + Eikonal paths; any STL, opens
         # capped ends itself, names the branches). The voxel extractor
         # (tools/stl_to_tree.py) stays a command-line tool only.
@@ -183,6 +189,10 @@ class Viewer(BASE):
         ttk.Entry(ctl, textvariable=self.hr, width=4).pack(side="left")
         ttk.Label(ctl, text="BP").pack(side="left", padx=(6, 2))
         ttk.Entry(ctl, textvariable=self.bp, width=7).pack(side="left")
+        ttk.Label(ctl, text="cycles min").pack(side="left", padx=(6, 2))
+        ttk.Entry(ctl, textvariable=self.min_cycles, width=3).pack(side="left")
+        ttk.Label(ctl, text="max").pack(side="left", padx=(4, 2))
+        ttk.Entry(ctl, textvariable=self.max_cycles, width=3).pack(side="left")
         self.btn_ext = ttk.Button(ctl, text="1 · Extract tree", style="Go.TButton",
                                   command=self._run_extract, state="disabled")
         self.btn_ext.pack(side="left", padx=(6, 4))
@@ -477,6 +487,15 @@ class Viewer(BASE):
                 self._say(f"  ! blood pressure {bp!r} is not SYS/DIA in mmHg, e.g. 120/80")
                 return None
             out += ["--bp", bp]
+        lo, hi = self.min_cycles.get().strip(), self.max_cycles.get().strip()
+        try:
+            if not (1 <= int(lo) <= int(hi)):
+                raise ValueError
+        except ValueError:
+            self._say(f"  ! cycles min {lo!r} / max {hi!r} must be whole numbers "
+                      f"with 1 <= min <= max")
+            return None
+        out += ["--min-cycles", lo, "--max-cycles", hi]
         return out
 
     def _run_ffr(self):

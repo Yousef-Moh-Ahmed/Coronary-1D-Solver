@@ -72,6 +72,10 @@ def main():
     ap.add_argument("--outlet", choices=("coronary", "rcr"), default=None,
                     help="outlet model (default params.APP_OUTLET_MODEL = coronary: "
                          "intramyocardial pressure; rcr = plain 3-element Windkessel)")
+    ap.add_argument("--min-cycles", type=int, default=None,
+                    help="override Params.min_cycles (default 3)")
+    ap.add_argument("--max-cycles", type=int, default=None,
+                    help="override Params.max_cycles (default 10)")
     ap.add_argument("--out-json")
     ap.add_argument("--python", action="store_true",
                     help="force the reference solver (for comparison)")
@@ -87,6 +91,10 @@ def main():
     from coronary1d.params import MEASURED_GEOMETRY, patient_params
     extra = {} if a.legacy_numerics else dict(MEASURED_GEOMETRY)
     extra.update(patient_params(a.hr, a.bp))
+    if a.min_cycles is not None:
+        extra["min_cycles"] = a.min_cycles
+    if a.max_cycles is not None:
+        extra["max_cycles"] = a.max_cycles
     from coronary1d.params import APP_OUTLET_MODEL
     from coronary1d.windkessel import pim_scale_by_side
     extra["outlet_model"] = a.outlet or APP_OUTLET_MODEL

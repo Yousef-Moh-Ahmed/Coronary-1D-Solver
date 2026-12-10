@@ -42,6 +42,10 @@ def main():
     ap.add_argument("--bp", help="patient cuff pressure SYS/DIA mmHg (default 120/80)")
     ap.add_argument("--legacy-numerics", action="store_true",
                     help="Params defaults instead of params.MEASURED_GEOMETRY")
+    ap.add_argument("--min-cycles", type=int, default=None,
+                    help="override Params.min_cycles (default 3)")
+    ap.add_argument("--max-cycles", type=int, default=None,
+                    help="override Params.max_cycles (default 10)")
     ap.add_argument("--vmr-bcs", metavar="PROJECT",
                     help="VMR project whose boundary conditions to adopt. Each terminal "
                          "is matched to the nearest coronary cap and given that outlet's "
@@ -72,6 +76,10 @@ def main():
                  **patient_params(a.hr, a.bp))
     from coronary1d.params import APP_OUTLET_MODEL
     par.outlet_model = a.outlet or APP_OUTLET_MODEL
+    if a.min_cycles is not None:
+        par.min_cycles = a.min_cycles
+    if a.max_cycles is not None:
+        par.max_cycles = a.max_cycles
     if par.outlet_model == "coronary":
         from coronary1d.windkessel import pim_scale_by_side
         par.pim_scale_by_vessel = pim_scale_by_side(items)
