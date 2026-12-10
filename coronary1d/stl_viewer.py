@@ -221,6 +221,9 @@ class Viewer(BASE):
                         command=self._draw).pack(side="left", padx=(18, 0))
         ttk.Radiobutton(view, text="waveforms", value="waves", variable=self.view_mode,
                         command=self._draw).pack(side="left", padx=(8, 0))
+        self.btn_csv = ttk.Button(view, text="Export waveforms (CSV)",
+                                  command=self._export_waves, state="disabled")
+        self.btn_csv.pack(side="left", padx=(8, 0))
         self.extent = ttk.Label(view, text="drop an STL to begin",
                                 style="Muted.TLabel")
         self.extent.pack(side="left", padx=16)
@@ -673,6 +676,8 @@ class Viewer(BASE):
 
     # ----------------------------------------------------------------- drawing
     def _draw(self):
+        self.btn_csv.state(["!disabled" if ((self.ffr or {}).get("waves") or {}).get("t")
+                            else "disabled"])
         if self.view_mode.get() == "waves":
             self._draw_waves()
             return
@@ -823,6 +828,27 @@ class Viewer(BASE):
                           f"last cycle\n{sub}", color=INK, fontsize=10)
         self.fig.tight_layout(rect=(0, 0, 1, 0.93))
         self.canvas.draw_idle()
+
+    def _export_waves(self):
+        """Same code as tools/export_waves.py, for the result currently shown."""
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        from export_waves import NoWaves, default_out, export_waves
+        src = os.path.join(ROOT, "trees", f"_v_{self._stem()}_ffr.json")
+        if not ((self.ffr or {}).get("waves") or {}).get("t"):
+            self._say("\n  no waveforms to export — solve FFR (native solver) first")
+            return
+        dflt = default_out(src)
+        out = filedialog.asksaveasfilename(
+            initialdir=os.path.dirname(dflt), initialfile=os.path.basename(dflt),
+            defaultextension=".csv", filetypes=[("CSV", "*.csv"), ("all", "*.*")])
+        if not out:
+            return
+        try:
+            n, cols, _ = export_waves(self.ffr, out, src)
+        except (NoWaves, OSError) as e:
+            self._say(f"\n  ⚠ waveform export failed: {e}")
+            return
+        self._say(f"\n  waveforms → {out}  ({n} rows x {len(cols)} columns)")
 
     def _cloud_pts(self, k):
         """Lumen points to draw, in mm.
