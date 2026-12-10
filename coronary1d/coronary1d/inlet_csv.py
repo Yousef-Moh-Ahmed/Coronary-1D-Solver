@@ -110,6 +110,35 @@ def params_from_csv(info):
     return {"p_lv_sys_mmhg": info["max_mmhg"]}
 
 
+def inlet_record(T, p_mean_pa, par=None, inlet=None, bc=None):
+    """The "inlet" key every solve result carries: the inlet source ACTUALLY used and the
+    period / mean the solver ran with (T and p_mean straight from aortic_pressure_fun).
+    source: "bc_json" (case BC file; csv = the inlet CSV it names), "inlet_csv", or
+    "generic" (synthetic waveform from Params p_sys/p_dia/period, i.e. HR/BP)."""
+    from .params import MMHG
+    rec = dict(period_s=float(T), mean_mmhg=float(p_mean_pa / MMHG))
+    if bc is not None:
+        rec.update(source="bc_json", label="case BC JSON", path=bc["path"],
+                   csv=bc["inlet"]["path"])
+    elif inlet is not None:
+        rec.update(source="inlet_csv", label="inlet CSV", path=inlet["path"])
+    else:
+        rec.update(source="generic", label="generic HR/BP", path=None,
+                   p_sys_mmhg=float(par.p_sys_mmhg), p_dia_mmhg=float(par.p_dia_mmhg),
+                   hr_bpm=float(60.0 / par.period))
+    return {"inlet": rec}
+
+
+def describe_record(rec):
+    """One log line for a result's "inlet" record."""
+    where = ("" if rec.get("path") is None else f" {rec['path']}") + (
+        f" (inlet {os.path.basename(rec['csv'])})" if rec.get("csv") else "")
+    gen = (f" {rec['p_sys_mmhg']:.0f}/{rec['p_dia_mmhg']:.0f} mmHg at "
+           f"{rec['hr_bpm']:.0f} bpm" if rec.get("source") == "generic" else "")
+    return (f"inlet used: {rec.get('label', rec.get('source'))}{where}{gen}   "
+            f"period {rec['period_s']:.6g} s   mean {rec['mean_mmhg']:.2f} mmHg")
+
+
 def result_keys(info):
     """Keys added to a solve's --out-json when a CSV inlet was used (absent otherwise)."""
     return {"inlet_csv": info["path"], "inlet_period_s": info["period_s"],

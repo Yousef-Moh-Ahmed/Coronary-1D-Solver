@@ -443,13 +443,20 @@ class Viewer(BASE):
         self._say("\n$ " + " ".join(os.path.basename(c) if c.endswith(".py") else c
                                     for c in cmd[1:]))
 
+        self._last_rc, self._last_lines = None, []
+
         def work():
             try:
+                # unbuffered child: otherwise its stderr (the error) reaches the log
+                # BEFORE the stdout lines printed ahead of it
                 p = subprocess.Popen(cmd, cwd=ROOT, stdout=subprocess.PIPE,
-                                     stderr=subprocess.STDOUT, text=True, bufsize=1)
+                                     stderr=subprocess.STDOUT, text=True, bufsize=1,
+                                     env=dict(os.environ, PYTHONUNBUFFERED="1"))
                 for line in p.stdout:
+                    self._last_lines = (self._last_lines + [line.rstrip()])[-60:]
                     self.q.put(("log", line.rstrip()))
                 p.wait()
+                self._last_rc = p.returncode
                 self.q.put((tag, p.returncode == 0))
             except Exception as exc:
                 self.q.put(("log", f"ERROR {exc}")); self.q.put((tag, False))
@@ -514,6 +521,7 @@ class Viewer(BASE):
     def _apply_inlet_state(self):
         """Grey out HR/BP while a CSV supplies the inlet; they would be ignored. Case BCs
         replace HR/BP and the inlet CSV alike, so they grey out all of it."""
+        self._check_shown_inlet()
         on = self.inlet is not None
         bc = self.case_bc is not None
         for e in (self.hr_entry, self.bp_entry):
@@ -727,13 +735,29 @@ class Viewer(BASE):
         else:
             self._say("  using the Python solver (native binary not built: "
                       "cargo build --release in coronary1d_rs)")
-        self._spawn([PY, script,
-                     os.path.join(ROOT, "trees", f"_v_{self._stem()}.json"),
-                     "--out-json",
-                     os.path.join(ROOT, "trees", f"_v_{self._stem()}_ffr.json")]
-                    + (["--flow-from-calibre"] if self.calibre_flow.get()
-                       and self.case_bc is None else []) + pat,
-                    "solved", f"solving 1D pulsatile flow ({kind})")
+        out = os.path.join(ROOT, "trees", f"_v_{self._stem()}_ffr.json")
+        cmd = ([PY, script, os.path.join(ROOT, "trees", f"_v_{self._stem()}.json"),
+                "--out-json", out]
+               + (["--flow-from-calibre"] if self.calibre_flow.get()
+                  and self.case_bc is None else []) + pat)
+        # Never solve with an inlet other than the one loaded: check the command itself.
+        want = self._inlet_request()
+        flags = {"bc_json": "--bc-json", "inlet_csv": "--inlet-csv"}
+        got = [(src, cmd[cmd.index(f) + 1]) for src, f in flags.items() if f in cmd]
+        if got != ([want] if want[0] != "generic" else []) or (
+                got and not self._same_inlet(got[0], want)):
+            self._say(f"\n  ⚠ NOT SOLVING: the solver command does not carry the loaded "
+                      f"inlet ({self._inlet_text(*want)}); command inlet args: {got}")
+            self._set_status("⚠ not solved — inlet mismatch, see log")
+            return
+        if want[0] == "bc_json" and self.inlet is not None:
+            self._say(f"  note: inlet CSV {os.path.basename(self.inlet['path'])} is NOT "
+                      f"used — the case BC file supplies the inlet "
+                      f"({os.path.basename(self.case_bc['inlet']['path'])})")
+        self._say(f"  inlet for this solve: {self._inlet_text(*want)}")
+        self._solve_req = want
+        self._solve_out = (out, self._file_stamp(out))
+        self._spawn(cmd, "solved", f"solving 1D pulsatile flow ({kind})")
 
     def _poll(self):
         try:
@@ -758,16 +782,117 @@ class Viewer(BASE):
                     else:
                         self._set_status("extraction FAILED — see log")
                 elif kind == "solved":
-                    if payload:
-                        self._load_ffr(os.path.join(
-                            ROOT, "trees", f"_v_{self._stem()}_ffr.json"))
-                        self._say_pairing()
-                        self._set_status("FFR solved — not a clinical result")
-                    else:
-                        self._set_status("solve FAILED — see log")
+                    self._after_solve(payload)
         except queue.Empty:
             pass
         self.after(120, self._poll)
+
+    # ------------------------------------------- inlet of a result vs the selection
+    def _inlet_request(self):
+        """(source, path) the next solve must use: whatever is loaded in the GUI. Case
+        BCs win over an inlet CSV (the BC file names its own inlet)."""
+        if self.case_bc is not None:
+            return ("bc_json", self.case_bc["path"])
+        if self.inlet is not None:
+            return ("inlet_csv", self.inlet["path"])
+        return ("generic", None)
+
+    @staticmethod
+    def _result_inlet(r):
+        """(source, path, recorded) for a result. Results written before the "inlet"
+        key existed are inferred from bc_json / inlet_csv, else generic."""
+        r = r or {}
+        rec = r.get("inlet")
+        if rec:
+            return rec.get("source"), rec.get("path"), True
+        if r.get("bc_json"):
+            return "bc_json", r["bc_json"], False
+        if r.get("inlet_csv"):
+            return "inlet_csv", r["inlet_csv"], False
+        return "generic", None, False
+
+    @staticmethod
+    def _same_inlet(a, b):
+        norm = lambda p: os.path.normcase(os.path.abspath(p)) if p else None  # noqa: E731
+        return a[0] == b[0] and norm(a[1]) == norm(b[1])
+
+    @staticmethod
+    def _inlet_text(src, path):
+        return ({"bc_json": "case BC JSON", "inlet_csv": "inlet CSV",
+                 "generic": "generic HR/BP"}.get(src, str(src))
+                + (f" {os.path.basename(path)}" if path else ""))
+
+    @staticmethod
+    def _file_stamp(path):
+        try:
+            st = os.stat(path)
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+
+    def _check_shown_inlet(self):
+        """Say so when the result on screen was solved with a different inlet than the
+        one now loaded (a cached result, or BCs imported after solving)."""
+        if not self.ffr:
+            return
+        src, path, rec = self._result_inlet(self.ffr)
+        want = self._inlet_request()
+        if not self._same_inlet((src, path), want):
+            self._say(f"  ⚠ the result on screen was solved with "
+                      f"{self._inlet_text(src, path)}"
+                      + ("" if rec else " (inferred: this result predates inlet recording)")
+                      + f", but {self._inlet_text(*want)} is loaded now — Re-solve FFR "
+                        f"to use it")
+
+    def _after_solve(self, ok):
+        """A finished solve. A failed one must never leave the previous result on screen:
+        it was once exported as if it were the new solve (generic inlet shown and
+        exported while case BCs were loaded and the solve had been refused)."""
+        out, before = self._solve_out
+        after = self._file_stamp(out)
+        rc = self._last_rc
+        name = os.path.basename(out)
+        if not ok:
+            self.ffr = None
+            self._refresh_table(); self._draw()
+            if rc == 3 and after != before:
+                self._say(f"\n  ⚠ SOLVE RESULT INVALID (exit 3), written to {name}:")
+                self._load_ffr(out)              # refuses it and lists the problems
+            else:
+                why = next((ln for ln in self._last_lines if ln.startswith(
+                    ("case BCs not applied", "case BC file rejected", "inlet CSV rejected",
+                     "error:", "Traceback")) or "cannot be combined" in ln), None)
+                self._say(f"\n  ⚠ SOLVE FAILED (exit {rc}) — nothing was written: "
+                          + (f"{name} unchanged" if after == before else
+                             f"⚠ {name} CHANGED although the solve failed"))
+                if why:
+                    self._say(f"    reason: {why}")
+            self._say("    the previous result is no longer shown (cannot be exported as "
+                      "this solve); the file on disk is unchanged unless stated")
+            self._set_status("⚠ solve FAILED — nothing written, see log")
+            return
+        if after is None or after == before:
+            self.ffr = None
+            self._refresh_table(); self._draw()
+            self._say(f"\n  ⚠ the solver exited 0 but did not write {name}; nothing shown")
+            self._set_status("⚠ solve wrote no result — see log")
+            return
+        self._load_ffr(out)
+        if self.ffr is None:                     # _load_ffr refused it and said why
+            return
+        src, path, rec = self._result_inlet(self.ffr)
+        if not rec or not self._same_inlet((src, path), self._solve_req):
+            self.ffr = None
+            self._refresh_table(); self._draw()
+            self._say(f"  ⚠ RESULT REFUSED: it records "
+                      + (self._inlet_text(src, path) if rec else "no inlet source")
+                      + f", but this solve asked for {self._inlet_text(*self._solve_req)}")
+            self._set_status("⚠ result inlet does not match the request — see log")
+            return
+        from coronary1d.inlet_csv import describe_record
+        self._say("  " + describe_record(self.ffr["inlet"]))
+        self._say_pairing()
+        self._set_status("FFR solved — not a clinical result")
 
     def _say_pairing(self):
         """After a solve with case BCs: the outlet pairing it used, from the result."""

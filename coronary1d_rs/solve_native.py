@@ -282,7 +282,13 @@ def main():
         if bc is not None:              # keys only exist with case BCs
             from coronary1d.case_bc import result_keys as bc_result_keys
             inlet_keys.update(bc_result_keys(bc, bc_rows, res, net))
-        with open(a.out_json, "w") as fh:
+        from coronary1d.inlet_csv import describe_record, inlet_record
+        inlet_rec = inlet_record(T, p_mean, par, inlet if bc is None else None, bc)
+        print("\n" + describe_record(inlet_rec["inlet"]))
+        # written to a temp file and renamed: a solve that dies mid-write can never leave
+        # a partial result, and a refused solve (exit 2, above) never reaches this point
+        tmp = a.out_json + ".partial"
+        with open(tmp, "w") as fh:
             json.dump({"source": os.path.basename(a.tree), **inlet_keys,
                        "pa_mean_mmhg": S["pa_mean_mmhg"],
                        "converged": bool(S["hyperemia_converged"]),
@@ -303,8 +309,11 @@ def main():
                                         "imbalance_pct": imb,
                                         "segments": seg_mb},
                        # last cycle, for the waveform panels in stl_viewer
-                       "waves": _waves(res, net, par)},
+                       "waves": _waves(res, net, par),
+                       # inlet source actually used, its period and mean (always present)
+                       **inlet_rec},
                       fh, indent=1)
+        os.replace(tmp, a.out_json)
         print(f"\nwrote {a.out_json}")
     return 3 if problems else 0
 

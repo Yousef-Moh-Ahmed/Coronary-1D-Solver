@@ -260,7 +260,13 @@ def main():
         if bc is not None:              # keys only exist with case BCs
             from coronary1d.case_bc import result_keys as bc_result_keys
             inlet_keys.update(bc_result_keys(bc, bc_rows, case["hyperemia"], case["net"]))
-        with open(a.out_json, "w") as f:
+        from coronary1d.inlet_csv import describe_record, inlet_record
+        inlet_rec = inlet_record(case["T"], case["p_mean_aortic"], par,
+                                 inlet if bc is None else None, bc)
+        print("\n" + describe_record(inlet_rec["inlet"]))
+        # temp file + rename: never a partial result; a refused solve never gets here
+        tmp = a.out_json + ".partial"
+        with open(tmp, "w") as f:
             json.dump({"source": os.path.basename(a.tree), **inlet_keys,
                        "pa_mean_mmhg": S["pa_mean_mmhg"],
                        "converged": bool(S["hyperemia_converged"]),
@@ -280,8 +286,11 @@ def main():
                                        for st in d["stenoses"]]
                                    for n, d in S["vessels"].items()},
                        # new key; solve_native.py writes the same "segments" list
-                       "mass_balance": {"imbalance_pct": imb, "segments": seg_mb}},
+                       "mass_balance": {"imbalance_pct": imb, "segments": seg_mb},
+                       # inlet source actually used, its period and mean (always present)
+                       **inlet_rec},
                       f, indent=1)
+        os.replace(tmp, a.out_json)
         print(f"\nwrote {a.out_json}")
     return 3 if problems else 0
 
