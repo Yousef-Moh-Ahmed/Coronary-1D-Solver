@@ -73,6 +73,41 @@ def mass_imbalance_pct(res, net):
     return 100.0 * abs(qin - qout) / max(abs(qin), 1e-30), qin, qout
 
 
+def segment_mass_balance(res, net, q_floor_ml_s=1e-9):
+    """Per-segment cycle-mean leak, (q_first - q_last) / q_first * 100, at full precision.
+
+    Returns (rows, lines): rows for the JSON (floats in mL/s and %, leak None where
+    |q_first| < q_floor_ml_s), lines for the log, values printed with repr() (17
+    significant digits) so a round-off-level leak is not shown as 0.00.
+    """
+    qm = res["q_mean"]
+    rows = []
+    for s, sg in enumerate(net.segs):
+        q0 = float(qm[net.first[s]]) * 1e6
+        q1 = float(qm[net.last[s]]) * 1e6
+        leak = None if abs(q0) < q_floor_ml_s else (q0 - q1) / q0 * 100.0
+        rows.append(dict(vessel=sg.vessel, seg=int(sg.idx), q_first_ml_s=q0,
+                         q_last_ml_s=q1, leak_pct=leak))
+    w = max((len(r["vessel"]) for r in rows), default=8)
+    lines = ["segment mass balance (cycle-mean, hyperemia), "
+             "leak = (q_first - q_last) / q_first * 100"]
+    for r in rows:
+        lk = "n/a" if r["leak_pct"] is None else f"{r['leak_pct']!r} %"
+        lines.append(f"  {r['vessel']:{w}s}  seg {r['seg']:<3d} q_first {r['q_first_ml_s']!r} mL/s"
+                     f"  q_last {r['q_last_ml_s']!r} mL/s  leak {lk}")
+    valid = [r for r in rows if r["leak_pct"] is not None]
+    if valid:
+        m = max(valid, key=lambda r: abs(r["leak_pct"]))
+        lines.append(f"  max |leak| over all segments: {abs(m['leak_pct'])!r} % in "
+                     f"{m['vessel']} seg {m['seg']}")
+    qin = sum(float(qm[net.first[s]]) for s in net.roots)
+    qout = sum(float(qm[net.last[s]]) for s in net.terminals)
+    whole = (qin - qout) / qin * 100.0 if abs(qin) > 0 else None
+    lines.append(f"  whole tree: {'n/a' if whole is None else repr(whole) + ' %'}"
+                 f"  (signed, (inlet - outlet) / inlet)")
+    return rows, lines
+
+
 def result_problems(S, imbalance_pct=None, ffr_lo=0.0, ffr_hi=1.10, max_imbalance=15.0):
     """Reasons a solved case is NOT a result (empty list = plausible).
 

@@ -114,6 +114,7 @@ def build_input(net, par, wk, pa_fun, period, p_mean):
         kin_bif=1.0 if par.junction_pressure == "total" else 0.0,
         inlet_total=(getattr(par, "inlet_pressure", "static") == "total"),
         conservative_smooth=bool(getattr(par, "conservative_smooth", False)),
+        end_flux_correction=bool(getattr(par, "end_flux_correction", False)),
         char_source=bool(getattr(par, "char_source", False)),
         coronary=coronary, plv_step=plv_step, qin_step=qin_step,
     )

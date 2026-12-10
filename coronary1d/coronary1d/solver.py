@@ -19,6 +19,18 @@ class UnstableError(RuntimeError):
     pass
 
 
+def check_end_flux_cells(net, par):
+    """Params.end_flux_correction puts the end correction on the first and last INTERIOR
+    node of every segment, so each segment needs >= 3 nodes (>= 2 cells)."""
+    bad = [(s.vessel, s.idx, s.n + 1) for s in net.segs if s.n < 2]
+    if bad:
+        raise ValueError(
+            f"end_flux_correction needs >= 3 nodes per segment (one interior node); "
+            f"{len(bad)} segment(s) have fewer, e.g. {bad[0][0]} seg {bad[0][1]} with "
+            f"{bad[0][2]} nodes. Raise Params.min_cells (now {par.min_cells}) to >= 2, "
+            f"or turn end_flux_correction off.")
+
+
 class Solver:
     def __init__(self, net, par, wk, pa_fun, period, p_mean, p_ref=None, verbose=True):
         self.net, self.par, self.wk, self.pa_fun, self.T = net, par, wk, pa_fun, period
@@ -52,6 +64,10 @@ class Solver:
         self.Kr = 2 * (getattr(par, "friction_zeta", 2.0) + 2) * math.pi * par.mu / rho
         self.r = self.dt / n.dxn
         self.first_idx = np.where(n.is_first)[0]; self.last_idx = np.where(n.is_last)[0]
+        self.end_flux = bool(getattr(par, "end_flux_correction", False))
+        if self.end_flux:
+            check_end_flux_cells(n, par)
+            self._face_in = np.zeros(len(n.segs)); self._face_out = np.zeros(len(n.segs))
         # stenosis lumped coefficients per junction
         self.sten = {}
         for k, j in enumerate(n.junctions):
@@ -81,6 +97,15 @@ class Solver:
             Ap[1:] = A[1:] - r[1:] * (q[1:] - q[:-1])
             qp[1:] = q[1:] - r[1:] * (F2[1:] - F2[:-1]) + dt * S2[1:]
             Ap[self.first_idx] = A[self.first_idx]; qp[self.first_idx] = q[self.first_idx]
+        if self.end_flux:
+            # mass flux the corrector below uses on each segment's first and last face:
+            # A_i^{n+1} = A_i - r (F_{i+1/2} - F_{i-1/2}) with F_{i+1/2} = (q_{i+1} + qp_i)/2
+            # (fb) or (q_i + qp_{i+1})/2 (bf). Replaced in _boundaries (end_flux_correction).
+            f, l = n.first, n.last
+            if fb:
+                self._face_in = 0.5 * (q[f + 1] + qp[f]); self._face_out = 0.5 * (q[l] + qp[l - 1])
+            else:
+                self._face_in = 0.5 * (q[f] + qp[f + 1]); self._face_out = 0.5 * (q[l - 1] + qp[l])
         F2p, S2p = self._fs(Ap, qp)
         An, qn = A.copy(), q.copy()
         if fb:
@@ -344,6 +369,14 @@ class Solver:
             else:
                 self.Pc[s] = a + (bq - R1) * Ax * u
             qout[s] = Ax * u
+        if self.end_flux:
+            # Params.end_flux_correction: the interior exchanged volume with the end nodes
+            # through the face fluxes stored in _interior; replace them by the flow the
+            # boundary/junction solves put at the end nodes (old/new step average), so each
+            # segment's interior volume changes by exactly dt*(q_in - q_out).
+            q_in = 0.5 * (q[f_idx] + qn[f_idx]); q_out = 0.5 * (q[l_idx] + qn[l_idx])
+            An[f_idx + 1] += self.r[f_idx + 1] * (q_in - self._face_in)
+            An[l_idx - 1] += self.r[l_idx - 1] * (self._face_out - q_out)
         return pa, qout
 
     # ---------- driver ----------

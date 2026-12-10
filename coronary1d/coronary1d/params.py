@@ -65,6 +65,15 @@ class Params:
     #
     # Opt-in: it shifts FFR by ~0.03 and the committed baseline predates it.
     conservative_smooth: bool = False
+    # Make each segment's END half-cells obey continuity ("Part B", D4 of the 2026
+    # coronary1d_sv diagnosis). The interior MacCormack update is conservative in its own
+    # face fluxes, but the end nodes are overwritten by the junction/outlet Newton solves,
+    # so the volume between the end node's flow and the first/last face flux is created
+    # or destroyed there. True: after the boundary solves, the first/last interior node
+    # receives dt/dx*(q_end_step_avg - face_flux), so a segment's interior volume changes
+    # by exactly dt*(q_in - q_out) of the end nodes. Needs >= 1 interior node per segment.
+    # Opt-in: the committed baseline predates it. Measurements: MEASURED_GEOMETRY note.
+    end_flux_correction: bool = False
     # Window for estimating dr/dx by local least-squares rather than a 2-point difference.
     # 0 = plain np.gradient, which is the default: on the analytic example profiles a 2 mm
     # window is too wide and over-smooths genuine taper (measured: tree_10 moved 0.021 FFR,
@@ -295,8 +304,37 @@ class Params:
 # per-terminal 0.55 mL/s gave 2.3-3.6x the 3D hyperemic coronary flow and calibre
 # 0.57-0.83x; no single factor fits both patients, and the 3D flows are themselves VMR's
 # tuned boundary conditions, not measurements.
+#
+# conservative_smooth: the 3-point filter (Params.smooth) must stay on for stability, but
+# its plain form corrects interior nodes while the segment ends are pinned, so mean flow
+# leaks inside segments (see Params.smooth). char_source targets the segment-END part of
+# the imbalance and conservative_smooth (flux form) the INTERIOR part. Params defaults
+# unchanged so the synthetic baseline stays valid.
+# Re-tested 2026-12-10 WITH char_source on (the "Rejected" note above predates it),
+# solve_native.py defaults (0.55 mL/s per terminal, exponent 2.7, coronary outlets,
+# 120/80 @ 67 bpm), inlet/outlet mean-flow imbalance without -> with:
+#   _v_svCoronaryNormal   0.33% -> 0.00%   FFR min 0.7549 -> 0.7583, 6/16 <= 0.80 both
+#   _v_vmr0069            0.02% -> 3.75%   WORSE;  min 0.8446 -> 0.8507, 0/3 both
+#   _v_vmr0171            5.76% -> 1.71%   min 0.5517 -> 0.5416, 8/12 both
+# Mixed, so still unproven. The 3D-cohort check (tools/validate_3d.py --all) has NOT
+# been done yet.
+#
+# end_flux_correction (Params.end_flux_correction, "Part B" / D4 of coronary1d_sv):
+# diagnosis 2026-12-10 on _v_combined_binary.json (app settings, smooth 0.05) with the
+# scheme's own face fluxes: the interior is exactly conservative (residual 1e-13 mL/s per
+# segment) and 100% of the 3.563% leak was the gap between each end node's flow and the
+# adjacent face flux -- the end half-cells obey no continuity. Refining (taper_step 0.05 /
+# 0.025, dx 1 mm) did not converge it to zero (+3.56 -> -1.01 -> -2.70%). With it, app
+# settings (solve_native.py --flow-from-calibre; char_source + conservative_smooth on):
+#   _v_combined_binary   3.563% -> 3.9e-13%   segment leaks +0.369/-0.168 -> +3e-13/-3e-13
+#                        mL/s; FFR min 0.7837 -> 0.7823, 1/45 <= 0.80 both; ringing
+#                        0.0041 -> 0.0241 mmHg
+#   _v_svCoronaryNormal  -0.030% -> -8.8e-13%  (the -0.03% was cancellation: +0.100/-0.104
+#                        -> +3e-13/-4e-13 mL/s); FFR min 0.8339 -> 0.8334, 0/16 both
+# The 3D-cohort check (tools/validate_3d.py --all) has NOT been done with it yet.
 MEASURED_GEOMETRY = dict(pde_smooth_len=2e-3, taper_step=0.1, friction_zeta=9.0,
-                         char_source=True)
+                         char_source=True, conservative_smooth=True,
+                         end_flux_correction=True)
 
 # Outlet model of the app (solve_native.py / solve_extracted.py --outlet). 'coronary'
 # (intramyocardial pressure on the distal compliance) against 'rcr', predict mode with

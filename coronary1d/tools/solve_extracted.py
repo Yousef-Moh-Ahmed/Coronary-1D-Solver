@@ -157,6 +157,9 @@ def main():
     from coronary1d.ffr import mass_imbalance_pct, result_problems
     imb = mass_imbalance_pct(case["hyperemia"], case["net"])[0]
     print(f"mass balance: {imb:.2f}% inlet-outlet")
+    from coronary1d.ffr import segment_mass_balance
+    seg_mb, seg_lines = segment_mass_balance(case["hyperemia"], case["net"])
+    print("\n".join(seg_lines))
     problems = result_problems(S, imb)
     if problems:
         print("\nRESULT INVALID -- these numbers are not FFR:\n  " + "\n  ".join(problems))
@@ -181,7 +184,9 @@ def main():
                                         "r_min_mm": st["r_min_mm"],
                                         "dp_mmhg": st["pressure_drop_mmhg"]}
                                        for st in d["stenoses"]]
-                                   for n, d in S["vessels"].items()}},
+                                   for n, d in S["vessels"].items()},
+                       # new key; solve_native.py writes the same "segments" list
+                       "mass_balance": {"imbalance_pct": imb, "segments": seg_mb}},
                       f, indent=1)
         print(f"\nwrote {a.out_json}")
     return 3 if problems else 0

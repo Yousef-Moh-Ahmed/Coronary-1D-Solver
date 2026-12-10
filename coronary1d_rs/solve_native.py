@@ -147,6 +147,9 @@ def main():
     imb = 100 * abs(qin - qout) / max(abs(qin), 1e-30)
     print(f"\nmass balance: inlet {qin * 1e6:.4f}  outlet {qout * 1e6:.4f} mL/s  "
           f"-> {imb:.2f}%" + ("   <-- LARGE, flows are not trustworthy" if imb > 5 else ""))
+    from coronary1d.ffr import segment_mass_balance
+    seg_mb, seg_lines = segment_mass_balance(res, net)
+    print("\n".join(seg_lines))
 
     nz = res["noise"]
     if nz["max_mmhg"] > par.noise_warn_mmhg:
@@ -193,7 +196,8 @@ def main():
                                    for n, d in S["vessels"].items()},
                        "mass_balance": {"inlet_ml_s": qin * 1e6,
                                         "outlet_ml_s": qout * 1e6,
-                                        "imbalance_pct": imb},
+                                        "imbalance_pct": imb,
+                                        "segments": seg_mb},
                        # last cycle, for the waveform panels in stl_viewer
                        "waves": _waves(res, net, par)},
                       fh, indent=1)

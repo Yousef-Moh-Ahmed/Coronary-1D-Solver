@@ -113,6 +113,11 @@ struct Input {
     /// so it cannot leak mass. See `interior()`.
     #[serde(default)]
     conservative_smooth: bool,
+    /// Make the segment-end half-cells obey continuity (Params.end_flux_correction):
+    /// after the boundary solves, the first/last interior node of every segment gets
+    /// r*(step-averaged end-node flow - stored end face flux). Mirrors Solver._boundaries.
+    #[serde(default)]
+    end_flux_correction: bool,
     /// Use the coronary RCRCR outlet instead of RCR. The extra capacitor Cim sits at
     /// time-varying intramyocardial pressure -- the squeeze of the myocardium on the
     /// vessels inside it -- which is what makes coronary flow diastolic rather than
@@ -189,6 +194,9 @@ struct Solver {
     wbf: Vec<f64>,
     da: Vec<f64>,
     dsm: Vec<f64>,
+    // end_flux_correction: mass flux on each segment's first / last face this step
+    face_in: Vec<f64>,
+    face_out: Vec<f64>,
 }
 
 impl Solver {
@@ -235,6 +243,8 @@ impl Solver {
             wbf: vec![0.0; nseg],
             da: vec![0.0; n],
             dsm: vec![0.0; n],
+            face_in: vec![0.0; nseg],
+            face_out: vec![0.0; nseg],
             inp,
         }
     }
@@ -289,6 +299,20 @@ impl Solver {
             for &i in &self.inp.first {
                 ap[i] = self.a[i];
                 qp[i] = self.q[i];
+            }
+        }
+        if self.inp.end_flux_correction {
+            // face fluxes the corrector uses on each segment's first and last face
+            // (see Solver._interior): F_{i+1/2} = (q_{i+1} + qp_i)/2 (fb), (q_i + qp_{i+1})/2 (bf)
+            for s in 0..self.inp.first.len() {
+                let (f, l) = (self.inp.first[s], self.inp.last[s]);
+                if fb {
+                    self.face_in[s] = 0.5 * (self.q[f + 1] + qp[f]);
+                    self.face_out[s] = 0.5 * (self.q[l] + qp[l - 1]);
+                } else {
+                    self.face_in[s] = 0.5 * (self.q[f] + qp[f + 1]);
+                    self.face_out[s] = 0.5 * (self.q[l - 1] + qp[l]);
+                }
             }
         }
         self.fs(&ap, &qp, &mut f2p, &mut s2p);
@@ -593,6 +617,17 @@ fn main() {
     let kin_bif = inp.kin_bif;
     let inlet_total = inp.inlet_total;
     let coronary = inp.coronary;
+    if inp.end_flux_correction {
+        // the correction goes on the first/last INTERIOR node: needs >= 3 nodes per segment
+        for s in 0..nseg {
+            if inp.last[s] < inp.first[s] + 2 {
+                eprintln!("end_flux_correction needs >= 3 nodes per segment (one interior \
+                           node); segment {s} has {}. Raise Params.min_cells to >= 2, or \
+                           turn end_flux_correction off.", inp.last[s] - inp.first[s] + 1);
+                std::process::exit(2);
+            }
+        }
+    }
 
     let mut sv = Solver::new(inp);
 
@@ -831,6 +866,19 @@ fn main() {
                         sv.pc[ti] = a_eff + (bq - r1) * qq_out;
                     }
                     qout[ti] = qq_out;
+                }
+
+                // end_flux_correction (Solver._boundaries): replace the end face fluxes
+                // by the step-averaged end-node flow, so each segment's interior volume
+                // changes by exactly dt*(q_in - q_out).
+                if sv.inp.end_flux_correction {
+                    for s in 0..nseg {
+                        let (f, l) = (sv.inp.first[s], sv.inp.last[s]);
+                        let q_in = 0.5 * (sv.q[f] + qn[f]);
+                        let q_out = 0.5 * (sv.q[l] + qn[l]);
+                        an[f + 1] += sv.r[f + 1] * (q_in - sv.face_in[s]);
+                        an[l - 1] += sv.r[l - 1] * (sv.face_out[s] - q_out);
+                    }
                 }
 
                 sv.an = an;
