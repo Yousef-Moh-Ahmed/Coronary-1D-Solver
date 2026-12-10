@@ -58,6 +58,10 @@ class Solver:
             self.cP1 = {s: p_mean for s in wk}
             self.cP2 = {s: 0.5 * (p_mean + self.p_ven) for s in wk}
             self.pim_old = {s: wk[s].get("pim_scale", 1.0) * self.p_lv(0.0) for s in wk}
+            # case BCs (coronary1d.case_bc): a tabulated Pim(t) per outlet, used as-is
+            for s in wk:
+                if "pim_fun" in wk[s]:
+                    self.pim_old[s] = wk[s]["pim_fun"](0.0)
         self.q_sten = {k: 0.0 for k, j in enumerate(net.junctions) if j["kind"] == "sten"}
         n = net
         self.c1 = n.beta / (3 * rho); self.c2 = n.beta * n.dA0 / (2 * rho * n.sA0)
@@ -255,7 +259,10 @@ class Solver:
         dt = self.dt
         ca, cim = d["Ca"] / dt, d["Cim"] / dt
         g, gv = 1.0 / d["Ram"], 1.0 / d["Rv"]
-        pim_new = d.get("pim_scale", 1.0) * self.p_lv(tnew)
+        if "pim_fun" in d:          # case BCs: tabulated Pim, not pim_scale * p_lv
+            pim_new = d["pim_fun"](tnew)
+        else:
+            pim_new = d.get("pim_scale", 1.0) * self.p_lv(tnew)
 
         a11, a12 = ca + g, -g
         a21, a22 = -g, cim + g + gv

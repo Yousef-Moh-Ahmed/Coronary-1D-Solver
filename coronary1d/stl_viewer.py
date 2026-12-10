@@ -105,6 +105,9 @@ class Viewer(BASE):
         # measured inlet pressure (coronary1d.inlet_csv summary dict) or None = generic
         # HR/BP waveform; remembered per tree in trees/_v_<stem>_inlet.json
         self.inlet = None
+        # case boundary conditions (coronary1d.case_bc dict) or None = normal mode;
+        # remembered per tree in the same sidecar, key "bc_json"
+        self.case_bc = None
         # cardiac cycles per solve, prefilled from the Params defaults (min_cycles /
         # max_cycles): the solver stops at the first cycle >= min whose outlet-flow
         # change is below Params.tol, or at max regardless (then converged=False)
@@ -208,14 +211,27 @@ class Viewer(BASE):
         # inlet pressure source, directly under the HR/BP boxes it replaces
         inl = ttk.Frame(self); inl.pack(fill="x", **pad)
         ttk.Label(inl, text="inlet pressure", style="Muted.TLabel").pack(side="left")
-        ttk.Button(inl, text="Import inlet pressure (CSV)…",
-                   command=self._import_inlet).pack(side="left", padx=(6, 4))
+        self.btn_inlet = ttk.Button(inl, text="Import inlet pressure (CSV)…",
+                                    command=self._import_inlet)
+        self.btn_inlet.pack(side="left", padx=(6, 4))
         self.btn_generic = ttk.Button(inl, text="Use generic inlet",
                                       command=self._use_generic_inlet, state="disabled")
         self.btn_generic.pack(side="left", padx=4)
         self.inlet_note = ttk.Label(inl, text="generic HR/BP waveform",
                                     style="Muted.TLabel")
         self.inlet_note.pack(side="left", padx=8)
+
+        # case boundary conditions: inlet + every outlet + Pim from one JSON file
+        cbc = ttk.Frame(self); cbc.pack(fill="x", **pad)
+        ttk.Label(cbc, text="case BCs", style="Muted.TLabel").pack(side="left")
+        ttk.Button(cbc, text="Import case boundary conditions (JSON)…",
+                   command=self._import_bc).pack(side="left", padx=(6, 4))
+        self.btn_clear_bc = ttk.Button(cbc, text="Clear case BCs",
+                                       command=self._clear_bc, state="disabled")
+        self.btn_clear_bc.pack(side="left", padx=4)
+        self.bc_note = ttk.Label(cbc, text="none (flow rule + HR/BP or inlet CSV)",
+                                 style="Muted.TLabel")
+        self.bc_note.pack(side="left", padx=8)
 
         ext = ttk.Frame(self); ext.pack(fill="x", **pad)
         ttk.Label(ext, text="frame", style="Muted.TLabel").pack(side="left")
@@ -496,15 +512,92 @@ class Viewer(BASE):
         return os.path.join(ROOT, "trees", f"_v_{self._stem()}_inlet.json")
 
     def _apply_inlet_state(self):
-        """Grey out HR/BP while a CSV supplies the inlet; they would be ignored."""
+        """Grey out HR/BP while a CSV supplies the inlet; they would be ignored. Case BCs
+        replace HR/BP and the inlet CSV alike, so they grey out all of it."""
         on = self.inlet is not None
+        bc = self.case_bc is not None
         for e in (self.hr_entry, self.bp_entry):
-            e.state(["disabled"] if on else ["!disabled"])
-        self.btn_generic.state(["!disabled"] if on else ["disabled"])
+            e.state(["disabled"] if (on or bc) else ["!disabled"])
+        self.btn_generic.state(["!disabled"] if (on and not bc) else ["disabled"])
+        self.btn_inlet.state(["disabled"] if bc else ["!disabled"])
+        self.btn_clear_bc.state(["!disabled"] if bc else ["disabled"])
+        if bc:
+            self.inlet_note.config(
+                text=f"BCs from {os.path.basename(self.case_bc['path'])}  "
+                     f"(HR/BP and inlet CSV ignored)", foreground=ACCENT)
+            self.bc_note.config(
+                text=f"BCs from {os.path.basename(self.case_bc['path'])}: case "
+                     f"{self.case_bc['case']}, {len(self.case_bc['outlets'])} outlets, "
+                     f"hyperemia off", foreground=ACCENT)
+            return
+        self.bc_note.config(text="none (flow rule + HR/BP or inlet CSV)", foreground=MUTED)
         self.inlet_note.config(
             text=(f"inlet from CSV: {os.path.basename(self.inlet['path'])}  "
                   f"(HR/BP ignored)") if on else "generic HR/BP waveform",
             foreground=ACCENT if on else MUTED)
+
+    # ------------------------------------------------------- case boundary conditions
+    def _sidecar_update(self, **kw):
+        """Set (value) or drop (None) keys of this tree's sidecar, keeping the others;
+        an empty sidecar is deleted. Returns a message for the log."""
+        side = self._inlet_sidecar()
+        if not side:
+            return "no STL open: applies to this session only"
+        d = {}
+        if os.path.exists(side):
+            try:
+                d = json.load(open(side)) or {}
+            except (OSError, ValueError):
+                d = {}
+        for k, v in kw.items():
+            if v is None:
+                d.pop(k, None)
+            else:
+                d[k] = v
+        try:
+            if d:
+                with open(side, "w") as fh:
+                    json.dump(d, fh, indent=1)
+            elif os.path.exists(side):
+                os.remove(side)
+        except OSError as e:
+            return f"⚠ could not save {side}: {e} (applies to this session only)"
+        return f"remembered for this tree in {os.path.basename(side)}"
+
+    def _say_bc(self, bc):
+        from coronary1d.case_bc import describe
+        for line in describe(bc):
+            self._say("  " + line)
+
+    def _import_bc(self):
+        p = filedialog.askopenfilename(
+            title="Case boundary conditions (coronary1d-case-bc JSON)",
+            filetypes=[("JSON", "*.json"), ("all", "*.*")])
+        if not p:
+            return
+        from coronary1d.case_bc import CaseBCError, load_case_bc
+        try:
+            bc = load_case_bc(p)
+        except CaseBCError as e:
+            self._say(f"\n  ⚠ case BC file rejected ({os.path.basename(p)}): {e}")
+            self._say("    case BCs unchanged: " + (os.path.basename(self.case_bc["path"])
+                                                    if self.case_bc else "none"))
+            return
+        self.case_bc = bc
+        self._say("\n  case boundary conditions set (outlets are paired at solve time)")
+        self._say_bc(bc)
+        self._say("  " + self._sidecar_update(bc_json=bc["path"]))
+        self._apply_inlet_state()
+
+    def _clear_bc(self):
+        self.case_bc = None
+        msg = self._sidecar_update(bc_json=None)
+        self._say("\n  case BCs cleared: back to "
+                  + (f"inlet CSV {os.path.basename(self.inlet['path'])}" if self.inlet
+                     else "generic HR/BP") + " and the flow rule")
+        if msg.startswith("⚠"):
+            self._say("  " + msg)
+        self._apply_inlet_state()
 
     def _say_inlet(self, info):
         from coronary1d.inlet_csv import describe
@@ -553,12 +646,14 @@ class Viewer(BASE):
         never carry over to the next STL. A moved or now-invalid file falls back to the
         generic inlet with a warning; the sidecar is left as is."""
         self.inlet = None
+        self.case_bc = None
         side = self._inlet_sidecar()
         if side and os.path.exists(side):
             try:
                 p = json.load(open(side)).get("inlet_csv")
+                pbc = json.load(open(side)).get("bc_json")
             except (OSError, ValueError, AttributeError) as e:
-                p = None
+                p = pbc = None
                 self._say(f"  ⚠ unreadable {os.path.basename(side)} ({e}); generic inlet")
             if p:
                 from coronary1d.inlet_csv import InletCSVError, validate_inlet_csv
@@ -571,6 +666,17 @@ class Viewer(BASE):
                     self._say(f"  ⚠ remembered inlet CSV unusable: {e}")
                     self._say("    falling back to the generic HR/BP inlet "
                               "(Import it again, or Use generic inlet to forget it)")
+            if pbc:
+                from coronary1d.case_bc import CaseBCError, load_case_bc
+                try:
+                    self.case_bc = load_case_bc(pbc)
+                    self._say(f"  case BCs remembered for this tree "
+                              f"({os.path.basename(side)})")
+                    self._say_bc(self.case_bc)
+                except CaseBCError as e:
+                    self._say(f"  ⚠ remembered case BC file unusable: {e}")
+                    self._say("    normal mode (Import it again, or Clear case BCs to "
+                              "forget it)")
         self._apply_inlet_state()
 
     def _patient_args(self):
@@ -578,7 +684,10 @@ class Viewer(BASE):
         None (and a message) if one is invalid."""
         out = []
         hr, bp = self.hr.get().strip(), self.bp.get().strip()
-        if self.inlet is not None:
+        if self.case_bc is not None:
+            hr = bp = ""                         # greyed out; the BC file replaces them
+            out += ["--bc-json", self.case_bc["path"]]
+        elif self.inlet is not None:
             hr = bp = ""                         # greyed out; the CSV replaces them
             out += ["--inlet-csv", self.inlet["path"]]
         try:
@@ -622,7 +731,8 @@ class Viewer(BASE):
                      os.path.join(ROOT, "trees", f"_v_{self._stem()}.json"),
                      "--out-json",
                      os.path.join(ROOT, "trees", f"_v_{self._stem()}_ffr.json")]
-                    + (["--flow-from-calibre"] if self.calibre_flow.get() else []) + pat,
+                    + (["--flow-from-calibre"] if self.calibre_flow.get()
+                       and self.case_bc is None else []) + pat,
                     "solved", f"solving 1D pulsatile flow ({kind})")
 
     def _poll(self):
@@ -651,12 +761,29 @@ class Viewer(BASE):
                     if payload:
                         self._load_ffr(os.path.join(
                             ROOT, "trees", f"_v_{self._stem()}_ffr.json"))
+                        self._say_pairing()
                         self._set_status("FFR solved — not a clinical result")
                     else:
                         self._set_status("solve FAILED — see log")
         except queue.Empty:
             pass
         self.after(120, self._poll)
+
+    def _say_pairing(self):
+        """After a solve with case BCs: the outlet pairing it used, from the result."""
+        r = self.ffr or {}
+        rows = r.get("bc_pairing")
+        if not rows:
+            return
+        self._say(f"\n  case BCs {r.get('bc_case', '?')} "
+                  f"({os.path.basename(r.get('bc_json', '?'))}), hyperemia off — "
+                  f"outlet pairing:")
+        self._say(f"    {'1D outlet':18s} {'cap':12s} {'dist mm':>8s} {'q mL/s':>8s} "
+                  f"{'p mmHg':>7s}")
+        for e in rows:
+            self._say(f"    {e['vessel']:18s} {e['cap']:12s} {e['distance_mm']:8.3f} "
+                      f"{e.get('q_mean_ml_s', float('nan')):8.4f} "
+                      f"{e.get('p_mean_mmhg', float('nan')):7.2f}")
 
     # -------------------------------------------------------------------- data
     def _load_tree(self, path):
@@ -895,8 +1022,11 @@ class Viewer(BASE):
         pa = np.asarray(w["pa_mmhg"])
         # source of THIS result (solve wrote inlet_csv), not the current selection
         src = (self.ffr or {}).get("inlet_csv")
+        bcf = (self.ffr or {}).get("bc_json")
         style(axs[0][0], "Inlet pressure (aortic) — "
-              + (f"CSV {os.path.basename(src)}" if src else "generic HR/BP"), "p [mmHg]")
+              + (f"BCs: {self.ffr.get('bc_case', '?')} ({os.path.basename(bcf)})" if bcf
+                 else f"CSV {os.path.basename(src)}" if src else "generic HR/BP"),
+              "p [mmHg]")
         axs[0][0].plot(t, pa, color=INK, lw=1.5)
         axs[0][0].axhline(pa.mean(), color=MUTED, ls="--", lw=0.7)
         axs[0][0].text(t[-1], pa.mean(), f" mean {pa.mean():.1f}", color=MUTED,
@@ -934,7 +1064,9 @@ class Viewer(BASE):
                f"outlet {np.mean(qout.sum(axis=1)):.2f} g/s")
         if mb:
             sub += f"   imbalance {mb['imbalance_pct']:.1f}%"
-        self.fig.suptitle(f"{os.path.basename(self.stl_path.get())} — hyperemia, "
+        state = ("hyperemia" if (self.ffr or {}).get("hyperemia", True)
+                 else f"{self.ffr.get('bc_state', 'rest')} (case BCs, no hyperemia)")
+        self.fig.suptitle(f"{os.path.basename(self.stl_path.get())} — {state}, "
                           f"last cycle\n{sub}", color=INK, fontsize=10)
         self.fig.tight_layout(rect=(0, 0, 1, 0.93))
         self.canvas.draw_idle()

@@ -56,6 +56,10 @@ struct Wk {
     cim: f64,
     #[serde(default = "one")]
     pim_scale: f64,
+    /// Case BCs (coronary1d.case_bc): index into Input::pim_curves. When set, Pim is that
+    /// tabulated curve used as-is (pim_scale and plv_step are not used for this outlet).
+    #[serde(default)]
+    pim_curve: Option<usize>,
 }
 
 fn one() -> f64 {
@@ -129,6 +133,13 @@ struct Input {
     /// Each terminal scales it by its own pim_scale (≈1 left-sided, ≈0.30 right-sided).
     #[serde(default)]
     plv_step: Vec<f64>,
+    /// Case BCs: tabulated Pim curves per step within a cycle,
+    /// pim_curves[c][k] = Pim_c((k+1)*dt), and pim_curve0[c] = Pim_c(0) (seeds pim_old,
+    /// as the Python solver does). Empty unless some Wk::pim_curve is set.
+    #[serde(default)]
+    pim_curves: Vec<Vec<f64>>,
+    #[serde(default)]
+    pim_curve0: Vec<f64>,
     /// Prescribed inlet FLOW per step (m^3/s), one value per root per step, laid out
     /// [step][root]. Empty => pressure inlet. SimVascular drives these models with a
     /// measured inflow waveform, so matching one of its results means matching the
@@ -218,7 +229,10 @@ impl Solver {
         let cp1 = vec![p_ref; nterm];
         let cp2 = vec![0.5 * (p_ref + inp.p_ven); nterm];
         let pim_old: Vec<f64> = (0..nterm)
-            .map(|i| inp.wk[i].pim_scale * plv0)
+            .map(|i| match inp.wk[i].pim_curve {
+                Some(c) => inp.pim_curve0[c],
+                None => inp.wk[i].pim_scale * plv0,
+            })
             .collect();
         Solver {
             a,
@@ -629,6 +643,19 @@ fn main() {
         }
     }
 
+    // case BCs: every referenced Pim curve must exist and hold one value per step
+    for (ti, w) in inp.wk.iter().enumerate() {
+        if let Some(c) = w.pim_curve {
+            if !coronary || c >= inp.pim_curves.len() || c >= inp.pim_curve0.len()
+                || inp.pim_curves[c].len() != nsteps
+            {
+                eprintln!("outlet {ti}: pim_curve {c} missing, wrong length (need {nsteps} \
+                           steps) or not a coronary run");
+                std::process::exit(2);
+            }
+        }
+    }
+
     let mut sv = Solver::new(inp);
 
     let mut psum = vec![0.0f64; n];
@@ -811,7 +838,10 @@ fn main() {
                         let cim = d.cim / dt;
                         let g = 1.0 / d.ram;
                         let gv = 1.0 / d.rv;
-                        let pim_new = d.pim_scale * plv;
+                        let pim_new = match d.pim_curve {
+                            Some(c) => sv.inp.pim_curves[c][step % nsteps],
+                            None => d.pim_scale * plv,
+                        };
                         let a11 = ca + g;
                         let a12 = -g;
                         let a21 = -g;

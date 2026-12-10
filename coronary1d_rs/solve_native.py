@@ -83,7 +83,39 @@ def main():
                     help="measured inlet pressure, CSV time_s,pressure_mmHg (one cycle, "
                          "header row). Replaces the synthetic waveform; --hr/--bp are "
                          "ignored and the period comes from the CSV")
+    ap.add_argument("--bc-json", metavar="PATH",
+                    help="case boundary conditions (coronary1d.case_bc, format "
+                         "coronary1d-case-bc v1): inlet pressure CSV, per-outlet coronary "
+                         "Ra/Ram/Rv/Ca/Cim and tabulated Pim, venous pressure. Replaces the "
+                         "flow rule, outlet calibration and hyperemia")
+    ap.add_argument("--tol", type=float, default=None,
+                    help="override Params.tol, the cycle-to-cycle change of the outlet "
+                         "cycle-mean flows (relative to the largest) that stops the run")
     a = ap.parse_args()
+
+    bc = None
+    if a.bc_json:
+        from coronary1d.case_bc import CaseBCError, load_case_bc
+        if a.inlet_csv:
+            print("--inlet-csv cannot be combined with --bc-json (the BC file names its "
+                  "own inlet CSV)", file=sys.stderr)
+            return 2
+        if a.outlet == "rcr":
+            print("--outlet rcr cannot be combined with --bc-json (case BCs are coronary "
+                  "outlets)", file=sys.stderr)
+            return 2
+        try:
+            bc = load_case_bc(a.bc_json)
+        except CaseBCError as e:
+            print(f"case BC file rejected: {e}", file=sys.stderr)
+            return 2
+        ign = [f for f, on in (("--hr", a.hr), ("--bp", a.bp),
+                               ("--flow-from-calibre", a.flow_from_calibre)) if on]
+        if ign:
+            print(f"{', '.join(ign)} ignored: boundary conditions come from the BC file")
+        a.hr = a.bp = None
+        a.flow_from_calibre = False
+        a.inlet_csv = bc["inlet"]["path"]
 
     inlet = None
     if a.inlet_csv:
@@ -105,7 +137,9 @@ def main():
         print(f"rest flow from root calibre: {q_cal:.2f} mL/s over {n_term} terminals")
     from coronary1d.params import MEASURED_GEOMETRY, patient_params
     extra = {} if a.legacy_numerics else dict(MEASURED_GEOMETRY)
-    if inlet is None:
+    if bc is not None:
+        pass                # LV pressure not used: Pim comes from the BC file's tables
+    elif inlet is None:
         extra.update(patient_params(a.hr, a.bp))
     else:
         from coronary1d.inlet_csv import params_from_csv
@@ -114,20 +148,41 @@ def main():
         extra["min_cycles"] = a.min_cycles
     if a.max_cycles is not None:
         extra["max_cycles"] = a.max_cycles
+    if a.tol is not None:
+        extra["tol"] = a.tol
     from coronary1d.params import APP_OUTLET_MODEL
     from coronary1d.windkessel import pim_scale_by_side
-    extra["outlet_model"] = a.outlet or APP_OUTLET_MODEL
-    if extra["outlet_model"] == "coronary":
-        extra["pim_scale_by_vessel"] = pim_scale_by_side(json.load(open(a.tree))["vessels"])
-    par, V, net, pa_fun, T, p_mean, wk, q_total = setup(
-        a.tree, a.q_per_terminal, a.flow_exponent, a.taper_grad_len_mm * 1e-3,
-        extra=extra, pressure_csv=inlet["path"] if inlet else None)
+    bc_rows = None
+    if bc is not None:
+        from coronary1d import Params
+        from coronary1d.case_bc import CaseBCError, build, describe as bc_describe, \
+            pairing_lines, params_overrides
+        extra.update(params_overrides(bc))
+        par = Params(flow_exponent=a.flow_exponent,
+                     taper_grad_len=a.taper_grad_len_mm * 1e-3, **extra)
+        print("\n".join(bc_describe(bc)))
+        try:
+            V, net, pa_fun, T, p_mean, wk, bc_rows = build(a.tree, bc, par)
+        except CaseBCError as e:
+            print(f"case BCs not applied: {e}", file=sys.stderr)
+            return 2
+        print("outlet pairing (1D terminal end node -> BC cap centroid):")
+        print("\n".join(pairing_lines(bc_rows)))
+        q_total = None
+    else:
+        extra["outlet_model"] = a.outlet or APP_OUTLET_MODEL
+        if extra["outlet_model"] == "coronary":
+            extra["pim_scale_by_vessel"] = pim_scale_by_side(json.load(open(a.tree))["vessels"])
+        par, V, net, pa_fun, T, p_mean, wk, q_total = setup(
+            a.tree, a.q_per_terminal, a.flow_exponent, a.taper_grad_len_mm * 1e-3,
+            extra=extra, pressure_csv=inlet["path"] if inlet else None)
     print("numerics: " + ("Params defaults (--legacy-numerics)" if a.legacy_numerics else
                           "3D-validated for extracted geometry (params.MEASURED_GEOMETRY)"))
     if inlet:
         from coronary1d.inlet_csv import describe
         print("\n".join(describe(inlet)))
-        print(f"LV systolic pressure from inlet CSV: {par.p_lv_sys_mmhg:.2f} mmHg")
+        if bc is None:
+            print(f"LV systolic pressure from inlet CSV: {par.p_lv_sys_mmhg:.2f} mmHg")
     else:
         print(f"aortic pressure: {par.p_sys_mmhg:.0f}/{par.p_dia_mmhg:.0f} mmHg at "
               f"{60.0 / par.period:.0f} bpm" + ("" if (a.hr or a.bp) else
@@ -139,13 +194,22 @@ def main():
     print(f"{os.path.basename(a.tree)}: {len(V)} vessels, "
           f"{sum(1 for v in V.values() if v.parent is None)} root(s), "
           f"{len(net.terminals)} terminal(s)")
-    print(f"q_total = {q_total * 1e6:.2f} mL/s at rest "
-          f"({a.q_per_terminal} mL/s per terminal)")
+    if bc is None:
+        print(f"q_total = {q_total * 1e6:.2f} mL/s at rest "
+              f"({a.q_per_terminal} mL/s per terminal)")
+    else:
+        print(f"flows: from the BC file's resistances (no flow rule); "
+              f"venous {par.p_venous_mmhg * MMHG:g} Pa")
     print(f"\ndetected {nles} lumped lesion(s)")
     print(f"  nodes={net.n_nodes}  segments={len(net.segs)}  "
           f"terminals={len(net.terminals)}  junctions={len(net.junctions)}  "
           f"mean Pa={p_mean / MMHG:.1f} mmHg")
-    print(f"  -- hyperemia run\n    dt={dt * 1e6:.1f} us, {nsteps} steps/cycle")
+    if bc is None:
+        print(f"  -- hyperemia run\n    dt={dt * 1e6:.1f} us, {nsteps} steps/cycle")
+    else:
+        print(f"  -- {bc['state']} run, case BCs, hyperemia OFF (pressure ratios below "
+              f"are Pd/Pa at this state, not hyperemic FFR)\n"
+              f"    dt={dt * 1e6:.1f} us, {nsteps} steps/cycle")
 
     use_native = not a.python and os.path.exists(EXE)
     if not a.python and not use_native:
@@ -199,6 +263,14 @@ def main():
     problems = result_problems(S, imb)
     if problems:
         print("\nRESULT INVALID -- these numbers are not FFR:\n  " + "\n  ".join(problems))
+    if bc is not None:
+        from coronary1d.case_bc import result_keys as bc_result_keys
+        print(f"\ncase BCs {bc['case']} ({os.path.basename(bc['path'])}), hyperemia off; "
+              f"outlet pairing and cycle-mean results at the 1D terminal end node:")
+        print(f"  {'1D outlet':22s} {'cap':14s} {'dist mm':>8s} {'q mL/s':>9s} {'p mmHg':>8s}")
+        for e in bc_result_keys(bc, bc_rows, res, net)["bc_pairing"]:
+            print(f"  {e['vessel']:22s} {e['cap']:14s} {e['distance_mm']:8.3f} "
+                  f"{e['q_mean_ml_s']:9.4f} {e['p_mean_mmhg']:8.2f}")
 
     if a.out_json:
         os.makedirs(os.path.dirname(os.path.abspath(a.out_json)), exist_ok=True)
@@ -207,6 +279,9 @@ def main():
             inlet_keys = result_keys(inlet)
         else:
             inlet_keys = {}
+        if bc is not None:              # keys only exist with case BCs
+            from coronary1d.case_bc import result_keys as bc_result_keys
+            inlet_keys.update(bc_result_keys(bc, bc_rows, res, net))
         with open(a.out_json, "w") as fh:
             json.dump({"source": os.path.basename(a.tree), **inlet_keys,
                        "pa_mean_mmhg": S["pa_mean_mmhg"],

@@ -76,6 +76,8 @@ def build_input(net, par, wk, pa_fun, period, p_mean):
             e.update(ra=float(d["Ra"]), ram=float(d["Ram"]), rv=float(d["Rv"]),
                      ca=float(d["Ca"]), cim=float(d["Cim"]),
                      pim_scale=float(d.get("pim_scale", 1.0)))
+            if "pim_curve" in d:        # case BCs: tabulated Pim (coronary1d.case_bc)
+                e["pim_curve"] = int(d["pim_curve"])
         return e
 
     wkl = [one_wk(s) for s in net.terminals]
@@ -88,6 +90,17 @@ def build_input(net, par, wk, pa_fun, period, p_mean):
             from coronary1d.waveforms import lv_pressure_fun
             pim_fun = lv_pressure_fun(par, period)
         plv_step = [float(pim_fun((k + 1) * dt)) for k in range(nsteps)]
+    # case BCs: every tabulated Pim curve sampled per step, plus its value at t = 0
+    curve_funs = {int(wk[s]["pim_curve"]): wk[s]["pim_fun"]
+                  for s in net.terminals if coronary and "pim_curve" in wk[s]}
+    extra_pim = {}
+    if curve_funs:
+        nc = max(curve_funs) + 1
+        zero = lambda t: 0.0                                    # noqa: E731
+        funs = [curve_funs.get(c, zero) for c in range(nc)]     # unused slots: zeros
+        extra_pim = dict(
+            pim_curves=[[float(f((k + 1) * dt)) for k in range(nsteps)] for f in funs],
+            pim_curve0=[float(f(0.0)) for f in funs])
 
     qin_step = []
     if getattr(par, "inlet_flow_fun", None) is not None:
@@ -117,6 +130,7 @@ def build_input(net, par, wk, pa_fun, period, p_mean):
         end_flux_correction=bool(getattr(par, "end_flux_correction", False)),
         char_source=bool(getattr(par, "char_source", False)),
         coronary=coronary, plv_step=plv_step, qin_step=qin_step,
+        **extra_pim,
     )
 
 
