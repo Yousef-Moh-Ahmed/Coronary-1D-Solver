@@ -369,6 +369,7 @@ class SolveTab(Tab):
         self.edit_note = QLabel("* edited by hand: modified from file, saved with the "
                                 "result")
         self.edit_note.setObjectName("badgeWarn")
+        self.edit_note.setWordWrap(True)
         self.edit_note.hide()
         L.addWidget(self.edit_note)
         L.addWidget(muted("Units: Ra, Ra,m, Rv in Pa·s/m³; Ca, Cim in m³/Pa."))
@@ -1038,5 +1039,5 @@ class SolveTab(Tab):
             msg += " RESULT INVALID: " + "; ".join(r["problems"])
         self.win.log.add(msg, "info" if (r["valid"] and r["converged"]) else "warn")
         _set_box(self.res_box, "note" if r["valid"] else "warn",
-                 msg + " The Results tab (Phase 5) will show it.")
+                 msg + " See 4 · Results.")
         self.win.mark_done(2, True)

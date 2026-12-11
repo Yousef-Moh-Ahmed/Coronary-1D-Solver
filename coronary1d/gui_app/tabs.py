@@ -1,5 +1,5 @@
-"""The four step tabs: the base class and the tabs still to come (Solve in Phase 4,
-Results in Phase 5). Import and Convert are in prep_tabs.py.
+"""The step tabs' base class. The tabs: prep_tabs.py (Import, Convert), solve_tab.py,
+results_tab.py.
 
 Tab interface used by MainWindow: settings_page, info_page (QWidgets), activate(),
 deactivate(), picked(name), theme_changed()."""
@@ -52,23 +52,8 @@ class Tab:
         pass
 
 
-class ResultsTab(Tab):
-    title = "Tree coloured by FFR"
-    phase = "Phase 5"
-
-    def activate(self):
-        c = self.win.theme.c
-        sq = lambda k: f'<span style="color:{c[k]}">■</span>'   # noqa: E731
-        self.footer = (f"FFR {sq('ffr_green')} ≥ 0.90 green {sq('ffr_amber')} 0.80–0.90 "
-                       f"amber {sq('ffr_red')} &lt; 0.80 red")
-        super().activate()
-
-    def theme_changed(self):
-        if self.win.current == 3:
-            self.activate()
-
-
 def make_tabs(win):
     from .prep_tabs import ConvertTab, ImportTab
+    from .results_tab import ResultsTab
     from .solve_tab import SolveTab
     return [ImportTab(win), ConvertTab(win), SolveTab(win), ResultsTab(win)]

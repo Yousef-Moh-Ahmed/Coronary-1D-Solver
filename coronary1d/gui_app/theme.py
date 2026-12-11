@@ -109,19 +109,19 @@ QLabel#caseCaption {{ color: {c['text2']}; font-size: 11px; }}
 QLabel#caseName {{ font-size: 16px; font-weight: 600; }}
 QLabel#muted, QLabel#fileName {{ color: {c['text2']}; }}
 QLabel#sectionLabel {{ color: {c['text2']}; }}
-QLabel#infoBox {{ background: {c['info_bg']}; color: {c['info_text']}; border-radius: 6px;
+QLabel#infoBox, QFrame#card QLabel#infoBox {{ background: {c['info_bg']}; color: {c['info_text']}; border-radius: 6px;
                  padding: 7px 9px; }}
-QLabel#noteBox {{ background: {c['note_bg']}; color: {c['text']}; border-radius: 6px;
+QLabel#noteBox, QFrame#card QLabel#noteBox {{ background: {c['note_bg']}; color: {c['text']}; border-radius: 6px;
                  padding: 7px 9px; }}
-QLabel#warnBox {{ background: {c['warn_bg']}; color: {c['warn_text']}; border-radius: 6px;
+QLabel#warnBox, QFrame#card QLabel#warnBox {{ background: {c['warn_bg']}; color: {c['warn_text']}; border-radius: 6px;
                  padding: 7px 9px; }}
-QLabel#badgeOk {{ background: {c['ok_bg']}; color: {c['ok_text']}; border-radius: 5px;
+QLabel#badgeOk, QFrame#card QLabel#badgeOk {{ background: {c['ok_bg']}; color: {c['ok_text']}; border-radius: 5px;
                  padding: 3px 8px; }}
-QLabel#badgeWarn {{ background: {c['warn_bg']}; color: {c['warn_text']}; border-radius: 5px;
+QLabel#badgeWarn, QFrame#card QLabel#badgeWarn {{ background: {c['warn_bg']}; color: {c['warn_text']}; border-radius: 5px;
                    padding: 3px 8px; }}
-QLabel#badgeInfo {{ background: {c['info_bg']}; color: {c['info_text']}; border-radius: 5px;
+QLabel#badgeInfo, QFrame#card QLabel#badgeInfo {{ background: {c['info_bg']}; color: {c['info_text']}; border-radius: 5px;
                    padding: 3px 8px; }}
-QLabel#badgeErr {{ background: {c['err_bg']}; color: {c['err_text']}; border-radius: 5px;
+QLabel#badgeErr, QFrame#card QLabel#badgeErr {{ background: {c['err_bg']}; color: {c['err_text']}; border-radius: 5px;
                   padding: 3px 8px; }}
 QPushButton {{ background: {c['button_bg']}; border: 1px solid {c['border']};
               border-radius: 6px; padding: 6px 14px; }}

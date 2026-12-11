@@ -95,6 +95,7 @@ class View3D(QFrame):
         lay.addWidget(self.footer)
         self.actors = {}              # name -> dict(actor, role, color, width, opacity)
         self.selected = None
+        self.select_recolors = True   # False: a selected line keeps its colour, only thicker
         self._started = False
         self.apply_theme()
 
@@ -250,7 +251,7 @@ class View3D(QFrame):
         d = self.actors[name]
         pr = d["actor"].GetProperty()
         sel = name == self.selected and d["lines"]
-        col = self.theme.color("selection") if sel else d["color"]
+        col = self.theme.color("selection") if sel and self.select_recolors else d["color"]
         from PySide6.QtGui import QColor
         q = QColor(col)
         pr.SetColor(q.redF(), q.greenF(), q.blueF())
