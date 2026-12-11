@@ -91,7 +91,13 @@ def main():
     ap.add_argument("--tol", type=float, default=None,
                     help="override Params.tol, the cycle-to-cycle change of the outlet "
                          "cycle-mean flows (relative to the largest) that stops the run")
+    from coronary1d import cli_rules            # new flags; every default = old behaviour
+    cli_rules.add_arguments(ap)
     a = ap.parse_args()
+    msg = cli_rules.check(a, a.bc_json, a.outlet)
+    if msg:
+        print(msg, file=sys.stderr)
+        return 2
 
     bc = None
     if a.bc_json:
@@ -150,6 +156,7 @@ def main():
         extra["max_cycles"] = a.max_cycles
     if a.tol is not None:
         extra["tol"] = a.tol
+    extra.update(cli_rules.params_overrides(a))
     from coronary1d.params import APP_OUTLET_MODEL
     from coronary1d.windkessel import pim_scale_by_side
     bc_rows = None
@@ -176,6 +183,24 @@ def main():
         par, V, net, pa_fun, T, p_mean, wk, q_total = setup(
             a.tree, a.q_per_terminal, a.flow_exponent, a.taper_grad_len_mm * 1e-3,
             extra=extra, pressure_csv=inlet["path"] if inlet else None)
+    kim = None
+    if bc is None and a.outlet_rule == "ansys_kim2010":
+        from coronary1d import outlet_rules
+        try:
+            inp = cli_rules.kim_inputs(a)
+            over = (outlet_rules.read_territory_json(a.territory_json)
+                    if a.territory_json else None)
+            wk, kres, kvals = outlet_rules.windkessels(
+                net, json.load(open(a.tree))["vessels"], par, inp, a.state, over)
+        except (ValueError, OSError) as e:
+            print(f"outlet rule refused: {e}", file=sys.stderr)
+            return 2
+        kim = (inp, kres, kvals)
+        print("\n".join(outlet_rules.describe(kres, kvals, inp, a.state,
+                                              par.hyperemia_factor)))
+    elif bc is None and a.state == "rest":
+        from coronary1d.windkessel import calibrate_outlets
+        wk = calibrate_outlets(net, par, p_mean, q_total)     # resting outlets, unscaled
     print("numerics: " + ("Params defaults (--legacy-numerics)" if a.legacy_numerics else
                           "3D-validated for extracted geometry (params.MEASURED_GEOMETRY)"))
     if inlet:
@@ -194,7 +219,11 @@ def main():
     print(f"{os.path.basename(a.tree)}: {len(V)} vessels, "
           f"{sum(1 for v in V.values() if v.parent is None)} root(s), "
           f"{len(net.terminals)} terminal(s)")
-    if bc is None:
+    if kim is not None:
+        print(f"flows: from the ansys_kim2010 rule (Q_cor "
+              f"{kim[1]['Q_cor_m3_s'] * 1e6:.4f} mL/s at rest); --q-per-terminal / "
+              f"--flow-from-calibre not used")
+    elif bc is None:
         print(f"q_total = {q_total * 1e6:.2f} mL/s at rest "
               f"({a.q_per_terminal} mL/s per terminal)")
     else:
@@ -204,8 +233,15 @@ def main():
     print(f"  nodes={net.n_nodes}  segments={len(net.segs)}  "
           f"terminals={len(net.terminals)}  junctions={len(net.junctions)}  "
           f"mean Pa={p_mean / MMHG:.1f} mmHg")
-    if bc is None:
+    if bc is None and a.state == "rest":
+        print(f"  -- rest run (no hyperemic scaling: pressure ratios below are Pd/Pa at "
+              f"rest, not FFR)\n    dt={dt * 1e6:.1f} us, {nsteps} steps/cycle")
+    elif bc is None:
         print(f"  -- hyperemia run\n    dt={dt * 1e6:.1f} us, {nsteps} steps/cycle")
+    elif str(bc["state"]).strip().lower().startswith("hyper"):
+        print(f"  -- {bc['state']} run, case BCs: the file's values are already "
+              f"hyperemic and are used as written (no further scaling)\n"
+              f"    dt={dt * 1e6:.1f} us, {nsteps} steps/cycle")
     else:
         print(f"  -- {bc['state']} run, case BCs, hyperemia OFF (pressure ratios below "
               f"are Pd/Pa at this state, not hyperemic FFR)\n"
@@ -217,9 +253,13 @@ def main():
         print("           build it with: cargo build --release")
     t0 = time.perf_counter()
     if use_native:
-        res = run_native(net, par, wk, pa_fun, T, p_mean, tag="solve")
+        res = run_native(net, par, wk, pa_fun, T, p_mean, tag="solve",
+                         **({"stream": True, "progress": True} if a.progress else {}),
+                         **({"wave_all_cycles": True} if a.waves_all_cycles else {}))
     else:
-        sol = Solver(net, par, wk, pa_fun, T, p_mean, verbose=True)
+        sol = Solver(net, par, wk, pa_fun, T, p_mean, verbose=True,
+                     **({"progress": True} if a.progress else {}),
+                     **({"keep_all_cycles": True} if a.waves_all_cycles else {}))
         res = sol.run()
         res["pa_mean"] = float(np.mean(res["rec"]["pa"]))
     wall = time.perf_counter() - t0
@@ -311,7 +351,11 @@ def main():
                        # last cycle, for the waveform panels in stl_viewer
                        "waves": _waves(res, net, par),
                        # inlet source actually used, its period and mean (always present)
-                       **inlet_rec},
+                       **inlet_rec,
+                       # only with the new flags (outlet rule, state, blood, all cycles)
+                       **cli_rules.result_keys(a, par, kim),
+                       **({"waves_all": cli_rules.waves_all(res, net)}
+                          if a.waves_all_cycles else {})},
                       fh, indent=1)
         os.replace(tmp, a.out_json)
         print(f"\nwrote {a.out_json}")

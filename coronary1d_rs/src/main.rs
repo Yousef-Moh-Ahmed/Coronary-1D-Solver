@@ -109,6 +109,15 @@ struct Input {
     /// a 3D result, not just at the outlets. Empty => nothing extra recorded.
     #[serde(default)]
     probe_nodes: Vec<usize>,
+    /// Output only (time loop unchanged): also return EVERY cycle's inlet/outlet
+    /// waveforms, same decimation, absolute time (wave_all_*). Mirrors
+    /// Solver(keep_all_cycles=True). Off => output JSON unchanged.
+    #[serde(default)]
+    wave_all_cycles: bool,
+    /// Output only: print "PROGRESS cycle <c> <max> <fraction>" ~20x per cycle (stdout
+    /// is line-buffered), for a live progress bar. Mirrors Solver(progress=True).
+    #[serde(default)]
+    progress: bool,
     /// Add the source terms (friction, taper, stiffness gradient) integrated along the
     /// outgoing characteristic feeding each segment end. Mirrors Solver._wsrc.
     #[serde(default)]
@@ -178,6 +187,20 @@ struct Output {
     probe_p: Vec<Vec<f64>>,
     probe_q: Vec<Vec<f64>>,
     probe_a: Vec<Vec<f64>>,
+    /// wave_all_cycles only (absent otherwise): every cycle, absolute time;
+    /// qin/qout/pout laid out [channel][sample]; cycle start times.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    wave_all_t: Vec<f64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    wave_all_pa: Vec<f64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    wave_all_qin: Vec<Vec<f64>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    wave_all_qout: Vec<Vec<f64>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    wave_all_pout: Vec<Vec<f64>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    wave_all_cycle_start: Vec<f64>,
 }
 
 struct Solver {
@@ -683,8 +706,20 @@ fn main() {
     let mut pr_p: Vec<Vec<f64>> = vec![Vec::new(); nprobe];
     let mut pr_q: Vec<Vec<f64>> = vec![Vec::new(); nprobe];
     let mut pr_a: Vec<Vec<f64>> = vec![Vec::new(); nprobe];
+    let wave_all = sv.inp.wave_all_cycles;
+    let progress = sv.inp.progress;
+    let pstride = (nsteps / 20).max(1);
+    let mut a_t: Vec<f64> = Vec::new();
+    let mut a_pa: Vec<f64> = Vec::new();
+    let mut a_qin: Vec<Vec<f64>> = if wave_all { vec![Vec::new(); nroot] } else { Vec::new() };
+    let mut a_qout: Vec<Vec<f64>> = if wave_all { vec![Vec::new(); nterm] } else { Vec::new() };
+    let mut a_pout: Vec<Vec<f64>> = if wave_all { vec![Vec::new(); nterm] } else { Vec::new() };
+    let mut a_start: Vec<f64> = Vec::new();
 
     'cycles: for cyc in 0..max_cycles {
+        if wave_all {
+            a_start.push(t);
+        }
         psum.iter_mut().for_each(|v| *v = 0.0);
         qsum.iter_mut().for_each(|v| *v = 0.0);
         qout_acc.iter_mut().for_each(|v| *v = 0.0);
@@ -703,6 +738,10 @@ fn main() {
         let cycle_t0 = t;
 
         for k_step in 0..nsteps {
+            if progress && k_step % pstride == 0 {
+                println!("PROGRESS cycle {} {} {:.3}", cyc + 1, max_cycles,
+                         k_step as f64 / nsteps as f64);
+            }
             sv.chars();
             sv.interior(step % 2 == 0);
 
@@ -989,6 +1028,19 @@ fn main() {
                     pr_q[pi].push(sv.q[i]);
                     pr_a[pi].push(sv.a[i]);
                 }
+                if wave_all {
+                    a_t.push(t);
+                    a_pa.push(pa);
+                    for (ri, &s) in sv.inp.roots.iter().enumerate() {
+                        a_qin[ri].push(sv.q[sv.inp.first[s]]);
+                    }
+                    for ti in 0..nterm {
+                        let i = sv.inp.last[sv.inp.terminals[ti]];
+                        a_qout[ti].push(qout[ti]);
+                        a_pout[ti]
+                            .push(p_ref + sv.inp.beta[i] * (sv.a[i].sqrt() - sv.inp.sa0[i]));
+                    }
+                }
             }
         }
 
@@ -1054,6 +1106,12 @@ fn main() {
         probe_p: pr_p,
         probe_q: pr_q,
         probe_a: pr_a,
+        wave_all_t: a_t,
+        wave_all_pa: a_pa,
+        wave_all_qin: a_qin,
+        wave_all_qout: a_qout,
+        wave_all_pout: a_pout,
+        wave_all_cycle_start: a_start,
     };
     std::fs::write(&args[2], serde_json::to_string(&out).unwrap()).expect("cannot write output");
 }

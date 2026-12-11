@@ -63,7 +63,13 @@ def main():
                          "coronary1d-case-bc v1): inlet pressure CSV, per-outlet coronary "
                          "Ra/Ram/Rv/Ca/Cim and tabulated Pim, venous pressure. Replaces the "
                          "flow rule, outlet calibration and hyperemia")
+    from coronary1d import cli_rules            # new flags; every default = old behaviour
+    cli_rules.add_arguments(ap)
     a = ap.parse_args()
+    msg = cli_rules.check(a, a.bc_json, a.outlet)
+    if msg:
+        print(msg, file=sys.stderr)
+        return 2
 
     bc = None
     if a.bc_json:
@@ -131,6 +137,8 @@ def main():
         par.min_cycles = a.min_cycles
     if a.max_cycles is not None:
         par.max_cycles = a.max_cycles
+    for k, v in cli_rules.params_overrides(a).items():
+        setattr(par, k, v)
     if bc is not None:
         from coronary1d.case_bc import params_overrides
         for k, v in params_overrides(bc).items():
@@ -195,9 +203,60 @@ def main():
     nles = sum(len(v.stenoses) for v in V.values())
     print(f"detected {nles} lumped lesion(s)")
     bc_rows = None
-    if bc is None:
+    kim = None
+    new_path = (a.outlet_rule != "default" or a.state == "rest" or a.progress
+                or a.waves_all_cycles)
+    if bc is None and not new_path:
         case = run_case(V, par, pressure_csv=inlet["path"] if inlet else None,
                         q_total=qt, do_rest=False, verbose=True)
+    elif bc is None:
+        # same calls as run_case(do_rest=False), plus the new options
+        from coronary1d import MMHG, Solver
+        from coronary1d.network import Network
+        from coronary1d.waveforms import aortic_pressure_fun
+        from coronary1d.windkessel import calibrate_outlets, hyperemic
+        pa_fun, T, p_mean = aortic_pressure_fun(par, inlet["path"] if inlet else None)
+        net = Network(V, par)
+        if a.outlet_rule == "ansys_kim2010":
+            from coronary1d import outlet_rules
+            try:
+                inp = cli_rules.kim_inputs(a)
+                over = (outlet_rules.read_territory_json(a.territory_json)
+                        if a.territory_json else None)
+                wk, kres, kvals = outlet_rules.windkessels(net, items, par, inp,
+                                                           a.state, over)
+            except (ValueError, OSError) as e:
+                print(f"outlet rule refused: {e}", file=sys.stderr)
+                return 2
+            kim = (inp, kres, kvals)
+            print("\n".join(outlet_rules.describe(kres, kvals, inp, a.state,
+                                                  par.hyperemia_factor)))
+            print(f"flows: from the ansys_kim2010 rule (Q_cor "
+                  f"{kres['Q_cor_m3_s'] * 1e6:.4f} mL/s at rest); the q_total above is "
+                  f"not used")
+        else:
+            wk = calibrate_outlets(net, par, p_mean, qt)
+            if a.state == "hyperemia":
+                wk = hyperemic(wk, par)
+        print(f"  nodes={net.n_nodes}  segments={len(net.segs)}  "
+              f"terminals={len(net.terminals)}  junctions={len(net.junctions)}  "
+              f"mean Pa={p_mean / MMHG:.1f} mmHg")
+        print("  -- hyperemia run" if a.state == "hyperemia" else
+              "  -- rest run (no hyperemic scaling: pressure ratios below are Pd/Pa at "
+              "rest, not FFR)")
+        sol = Solver(net, par, wk, pa_fun, T, p_mean, verbose=True,
+                     keep_all_cycles=a.waves_all_cycles, progress=a.progress)
+        print(f"    dt={sol.dt * 1e6:.1f} us, {sol.nsteps} steps/cycle")
+        res = sol.run()
+        res["pa_mean"] = float(np.mean(res["rec"]["pa"]))
+        nz = res["noise"]
+        if nz["max_mmhg"] > par.noise_warn_mmhg:
+            print(f"  WARNING ({a.state}): numerical ringing {nz['max_mmhg']:.2f} mmHg "
+                  f"(2nd-diff rms) at the {nz['end']} end of {nz['vessel']}; results for "
+                  f"that vessel are unreliable - lower --cfl / --dx-mm and compare.")
+        print(f"    done in {res['runtime']:.1f}s, cycles={res['cycles']}, "
+              f"converged={res['converged']}")
+        case = dict(net=net, T=T, p_mean_aortic=p_mean, hyperemia=res)
     else:
         from coronary1d import MMHG, Solver
         from coronary1d.case_bc import CaseBCError, build, describe as bc_describe, \
@@ -213,8 +272,12 @@ def main():
         print(f"  nodes={net.n_nodes}  segments={len(net.segs)}  "
               f"terminals={len(net.terminals)}  junctions={len(net.junctions)}  "
               f"mean Pa={p_mean / MMHG:.1f} mmHg")
-        print(f"  -- {bc['state']} run, case BCs, hyperemia OFF (pressure ratios below "
-              f"are Pd/Pa at this state, not hyperemic FFR)")
+        if str(bc["state"]).strip().lower().startswith("hyper"):
+            print(f"  -- {bc['state']} run, case BCs: the file's values are already "
+                  f"hyperemic and are used as written (no further scaling)")
+        else:
+            print(f"  -- {bc['state']} run, case BCs, hyperemia OFF (pressure ratios "
+                  f"below are Pd/Pa at this state, not hyperemic FFR)")
         sol = Solver(net, par, wk, pa_fun, T, p_mean, verbose=True)
         res = sol.run()
         res["pa_mean"] = float(np.mean(res["rec"]["pa"]))
@@ -288,7 +351,12 @@ def main():
                        # new key; solve_native.py writes the same "segments" list
                        "mass_balance": {"imbalance_pct": imb, "segments": seg_mb},
                        # inlet source actually used, its period and mean (always present)
-                       **inlet_rec},
+                       **inlet_rec,
+                       # only with the new flags (outlet rule, state, blood, all cycles)
+                       **cli_rules.result_keys(a, par, kim),
+                       **({"waves_all": cli_rules.waves_all(case["hyperemia"],
+                                                            case["net"])}
+                          if a.waves_all_cycles else {})},
                       f, indent=1)
         os.replace(tmp, a.out_json)
         print(f"\nwrote {a.out_json}")

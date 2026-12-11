@@ -135,9 +135,17 @@ def build_input(net, par, wk, pa_fun, period, p_mean):
 
 
 def run_native(net, par, wk, pa_fun, period, p_mean, tag="run", quiet=False,
-               probe_nodes=None, wave_samples=None):
+               probe_nodes=None, wave_samples=None, stream=False, wave_all_cycles=False,
+               progress=False):
     """probe_nodes: global node indices whose p, q, A are recorded over the last cycle
-    (returned as rec['probe_p'|'probe_q'|'probe_a'], [probe, sample])."""
+    (returned as rec['probe_p'|'probe_q'|'probe_a'], [probe, sample]).
+
+    Opt-in, all off by default (then the input JSON and behaviour are unchanged):
+      stream          print the solver's stdout line by line AS IT RUNS (flushed),
+                      instead of all at once when it finishes -- for a live GUI log
+      progress        the solver prints "PROGRESS cycle <c> <max> <fraction>" lines
+      wave_all_cycles every cycle's waveforms, returned as res['rec_all'] (absolute
+                      time, plus 'cycle_start'); FFR and the time loop are unchanged"""
     if not os.path.exists(EXE):
         raise SystemExit(f"native solver not built: {EXE}\n  cargo build --release")
     inp = build_input(net, par, wk, pa_fun, period, p_mean)
@@ -145,6 +153,10 @@ def run_native(net, par, wk, pa_fun, period, p_mean, tag="run", quiet=False,
         inp["probe_nodes"] = [int(i) for i in probe_nodes]
     if wave_samples:
         inp["wave_samples"] = int(wave_samples)
+    if wave_all_cycles:
+        inp["wave_all_cycles"] = True
+    if progress:
+        inp["progress"] = True
     # A private directory per call: fixed names (_in_<tag>.json next to this file) let
     # two concurrent solves -- two app windows, parallel validation runs -- overwrite
     # each other's input/output; it crashed parallel validate_3d.py runs with "bad
@@ -158,11 +170,23 @@ def run_native(net, par, wk, pa_fun, period, p_mean, tag="run", quiet=False,
         with open(fin, "w") as f:
             json.dump(inp, f)
         t0 = time.perf_counter()
-        r = subprocess.run([EXE, fin, fout], capture_output=True, text=True)
+        if stream:
+            p = subprocess.Popen([EXE, fin, fout], stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True, bufsize=1)
+            lines = []
+            for line in p.stdout:
+                lines.append(line)
+                if not quiet:
+                    print(line.rstrip(), flush=True)
+            err = p.stderr.read()
+            p.wait()
+            r = subprocess.CompletedProcess(p.args, p.returncode, "".join(lines), err)
+        else:
+            r = subprocess.run([EXE, fin, fout], capture_output=True, text=True)
         wall = time.perf_counter() - t0
         if r.returncode != 0:
             raise SystemExit(f"native solver failed ({r.returncode}):\n{r.stdout}\n{r.stderr}")
-        if not quiet and r.stdout.strip():
+        if not quiet and not stream and r.stdout.strip():
             print(r.stdout.rstrip())
         out = json.load(open(fout))
     finally:
@@ -172,7 +196,16 @@ def run_native(net, par, wk, pa_fun, period, p_mean, tag="run", quiet=False,
             shutil.rmtree(tmp, ignore_errors=True)
     ns = len(net.segs)
     k = int(out["noise_index"])
-    return dict(
+    extra = {}
+    if "wave_all_t" in out:     # wave_all_cycles: shaped like Solver's res['rec_all']
+        def _t(key):
+            return np.asarray(out[key]).T if out[key] else np.zeros((0, 0))
+        extra["rec_all"] = dict(t=np.asarray(out["wave_all_t"]),
+                                pa=np.asarray(out["wave_all_pa"]),
+                                qin=_t("wave_all_qin"), qout=_t("wave_all_qout"),
+                                pout=_t("wave_all_pout"),
+                                cycle_start=np.asarray(out["wave_all_cycle_start"]))
+    return dict(**extra,
         p_mean=np.asarray(out["p_mean"]), q_mean=np.asarray(out["q_mean"]),
         pa_mean=float(out["pa_mean"]), cycles=int(out["cycles"]),
         converged=bool(out["converged"]), runtime=float(out["runtime"]),

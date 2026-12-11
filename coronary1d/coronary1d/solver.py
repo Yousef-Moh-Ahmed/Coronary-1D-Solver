@@ -32,9 +32,19 @@ def check_end_flux_cells(net, par):
 
 
 class Solver:
-    def __init__(self, net, par, wk, pa_fun, period, p_mean, p_ref=None, verbose=True):
+    def __init__(self, net, par, wk, pa_fun, period, p_mean, p_ref=None, verbose=True,
+                 keep_all_cycles=False, progress=False, wave_samples=2000):
         self.net, self.par, self.wk, self.pa_fun, self.T = net, par, wk, pa_fun, period
         self.verbose = verbose
+        # Output-only options, off by default (the time loop is identical either way):
+        #   keep_all_cycles: also return every cycle's inlet/outlet waveforms (decimated
+        #     like the native solver: every max(nsteps // wave_samples, 1)-th step) in
+        #     res["rec_all"], absolute time; the GUI shows all beats.
+        #   progress: print "PROGRESS cycle <c> <max> <fraction>" lines (flushed) ~20x
+        #     per cycle, for a live progress bar. Same lines as coronary1d_rs.
+        self.keep_all_cycles = keep_all_cycles
+        self.progress = progress
+        self.wave_samples = wave_samples
         self.p_mean = p_mean
         self.p_ref = p_mean if p_ref is None else p_ref
         self.p_ven = par.p_venous_mmhg * MMHG
@@ -392,10 +402,19 @@ class Solver:
         N = n.n_nodes; t = 0.0; step = 0
         prev = None; converged = False; t0 = time.time()
         ends = np.concatenate([n.first, n.last])
+        stride = max(self.nsteps // max(self.wave_samples, 1), 1)
+        pstride = max(self.nsteps // 20, 1)
+        rall = dict(t=[], pa=[], qin=[], qout=[], pout=[], cycle_start=[]) \
+            if self.keep_all_cycles else None
         for cyc in range(par.max_cycles):
             psum = np.zeros(N); qsum = np.zeros(N)
             rec = dict(t=[], pa=[], qin=[], qout=[], pends=[])
+            if rall is not None:
+                rall["cycle_start"].append(t)
             for k in range(self.nsteps):
+                if self.progress and k % pstride == 0:
+                    print(f"PROGRESS cycle {cyc + 1} {par.max_cycles} "
+                          f"{k / self.nsteps:.3f}", flush=True)
                 WfL, WbF = self._chars(self.A, self.q)
                 An, qn = self._interior(self.A, self.q, fb=(step % 2 == 0))
                 pa, qout = self._boundaries(self.A, self.q, An, qn, t, WfL, WbF)
@@ -408,6 +427,11 @@ class Solver:
                 rec["qin"].append(qn[n.first[n.roots]].copy())
                 rec["qout"].append([qout[s] for s in n.terminals])
                 rec["pends"].append(p[ends])
+                if rall is not None and k % stride == 0:
+                    rall["t"].append(t); rall["pa"].append(pa)
+                    rall["qin"].append(qn[n.first[n.roots]].copy())
+                    rall["qout"].append([qout[s] for s in n.terminals])
+                    rall["pout"].append(p[n.last[n.terminals]].copy())
             pm, qm = psum / self.T, qsum / self.T
             qo = np.mean(np.array(rec["qout"]), axis=0)
             if prev is not None:
@@ -421,6 +445,9 @@ class Solver:
         k = int(np.argmax(d2)); ns = len(n.segs)
         noise = dict(max_mmhg=float(d2[k]),
                      vessel=n.segs[k % ns].vessel, end="proximal" if k < ns else "distal")
-        return dict(p_mean=pm, q_mean=qm, rec=rec, noise=noise,
-                    cycles=cyc + 1, converged=converged, runtime=time.time() - t0,
-                    dt=self.dt, nsteps_per_cycle=self.nsteps)
+        out = dict(p_mean=pm, q_mean=qm, rec=rec, noise=noise,
+                   cycles=cyc + 1, converged=converged, runtime=time.time() - t0,
+                   dt=self.dt, nsteps_per_cycle=self.nsteps)
+        if rall is not None:
+            out["rec_all"] = {k: np.array(v) for k, v in rall.items()}
+        return out
