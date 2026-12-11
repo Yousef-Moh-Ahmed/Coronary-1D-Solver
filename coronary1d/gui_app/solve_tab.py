@@ -701,9 +701,10 @@ class SolveTab(Tab):
             self.terr_over.pop(name, None)
         self.changed()
 
-    def export_case(self, out_dir=None):
+    def export_case(self, out_dir=None, case=None):
         """Save the previewed outlet values (mode A) as a case file (coronary1d-case-bc
-        v1) with outlet_rules.export_case_bc, at the selected state."""
+        v1) with outlet_rules.export_case_bc, at the selected state. case: the name
+        recorded in the file (default: the folder's name)."""
         try:
             s = self.settings()
         except ValueError as e:
@@ -744,7 +745,8 @@ class SolveTab(Tab):
                 vals[n] = dict(o, territory=terr[n],
                                r_mm=R.outlet_radius_mm(by[n], 3.0))
         try:
-            path = R.export_case_bc(out_dir, os.path.basename(out_dir), self.items, vals,
+            path = R.export_case_bc(out_dir, case or os.path.basename(out_dir), self.items,
+                                    vals,
                                     par, s["state"], inlet, rule_inputs=inp,
                                     rule=s["rule"], h=s["h"])
         except (ValueError, OSError) as e:
@@ -752,6 +754,79 @@ class SolveTab(Tab):
             return None
         self.win.log.add(f"Case file saved ({s['state']}): {path}")
         return path
+
+    # ================================================================ save / reopen
+    def gui_snapshot(self):
+        """The settings of the last solve (or the current ones), JSON-safe."""
+        s = getattr(self, "solve_settings", None) if self.win.step_done[2] else None
+        if s is None:
+            try:
+                s = self.settings()
+            except ValueError as e:
+                return dict(invalid=str(e))
+        s = dict(s)
+        s["map_user"] = self.map_user
+        return s
+
+    def bc_writer(self, case):
+        """For a case folder: write the computed BCs used (mode A) into a folder."""
+        s = getattr(self, "solve_settings", None) or {}
+        if s.get("mode") != "A" or s.get("outlet", "coronary") != "coronary":
+            return None
+
+        def write(out_dir):
+            p = self.export_case(out_dir, case=case)
+            if not p:
+                raise ValueError("the computed boundary conditions could not be written")
+            return sorted(f for f in os.listdir(out_dir) if f.endswith(".csv"))
+        return write
+
+    def apply_settings(self, s, case_bc=None, inlet_csv=None):
+        """Restore the tab from saved settings (gui_snapshot) without counting it as a
+        change. case_bc: the case file a mode-B case used; inlet_csv: a saved copy of the
+        inlet CSV, used when the original is no longer there."""
+        self._filling = True
+        try:
+            self.min_c.setValue(int(s.get("min_cycles", sv.DEFAULT_CYCLES[0])))
+            self.max_c.setValue(int(s.get("max_cycles", sv.DEFAULT_CYCLES[1])))
+            self.rho.setText(f"{s.get('rho', sv.DEFAULT_RHO):g}")
+            self.mu.setText(f"{s.get('mu', sv.DEFAULT_MU):g}")
+            if s.get("mode") == "B":
+                self.mode.set_index(1, emit=True)
+                if case_bc:
+                    self.load_case(case_bc)
+            else:
+                self.mode.set_index(0, emit=True)
+                self.inlet_csv = None
+                if s.get("inlet") == "csv":
+                    p = s.get("csv")
+                    p = p if p and os.path.exists(p) else inlet_csv
+                    try:
+                        self.inlet_csv = sv.csv_inlet(p) if p else None
+                    except Exception as e:
+                        self.win.log.add(f"Inlet CSV not restored: {e}", "warn")
+                self.inlet.setCurrentIndex(1 if self.inlet_csv else 0)
+                self.hr.setText(f"{s['hr']:g}" if s.get("hr") else "")
+                self.bp.setText(s.get("bp") or "")
+                self.state.set_index(1 if s.get("state") == "rest" else 0, emit=True)
+                self.rule.setCurrentIndex(0 if s.get("rule", sv.RULE_KIM) == sv.RULE_KIM
+                                          else 1)
+                self.h.setText(f"{s.get('h', sv.DEFAULT_H):g}")
+                self.outlet_model.setCurrentIndex(
+                    0 if s.get("outlet", "coronary") == "coronary" else 1)
+                v = s.get("kim_values") or {}
+                for k, e in self.k.items():
+                    if k in v:
+                        e.setText(f"{v[k]:g}")
+                if "map_pa" in v:
+                    self.map.setText(f"{round(v['map_pa'] / MMHG, 6):g}")
+                self.map_user = bool(s.get("map_user", "map_pa" in v))
+                self.pim.setCurrentIndex(1 if s.get("pim_scaling") == "simvascular" else 0)
+                self.terr_over = dict(s.get("territory_overrides") or {})
+                self._inlet_changed()
+        finally:
+            self._filling = False
+        self.update_preview()
 
     # ================================================================ mode B
     def choose_case(self):
@@ -996,12 +1071,13 @@ class SolveTab(Tab):
             self.preview_job.cancel()
             self.preview_job = None
         out = sv.result_path(tree)
-        for p in (out, sv.outlets_path(tree)):       # never show an old result as new
-            if os.path.exists(p):
+        for p in (out, sv.outlets_path(tree), sv.params_path(tree)):   # never show an
+            if os.path.exists(p):                                       # old result as new
                 os.remove(p)
         self.win.mark_done(2, False)
-        cmd = sv.solve_cmd(tree, s)
+        cmd = sv.solve_cmd(tree, s) + ["--params-json", sv.params_path(tree)]
         script, kind = sv.solver_script()
+        self.last_cmd, self.solve_kind = cmd, kind
         if s["mode"] == "A":
             self.win.log.add(f"BC mode A (computed, "
                              f"{'ANSYS rule' if s['rule'] == sv.RULE_KIM else 'solver default rule'}"

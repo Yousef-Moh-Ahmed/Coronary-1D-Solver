@@ -126,7 +126,10 @@ class ImportTab(Tab):
         if p:
             self.load(p)
 
-    def load(self, path):
+    def load(self, path, then=None):
+        """Read an STL off the UI thread; then() runs after it is shown (reopening a
+        case continues from there)."""
+        self._then = then
         if self.win.busy():
             self.win.log.add("Busy: wait for the current job or Cancel it first.", "warn")
             return
@@ -148,6 +151,7 @@ class ImportTab(Tab):
         mesh = info.pop("mesh")
         self.info = info
         name = os.path.splitext(os.path.basename(info["path"]))[0]
+        self.win.case_folder = None          # a new STL is a new, unsaved case
         self.win.set_case_name(name)
         self.file_lab.setText(os.path.basename(info["path"]))
         self.file_lab.setToolTip(info["path"])
@@ -175,6 +179,18 @@ class ImportTab(Tab):
             self.win.log.add(f"Units: no reading gives a 40–300 mm tree ({mm}). Choose "
                              f"the units and tick Force units.", "warn")
         self.win.tabs[1].stl_loaded()
+        then, self._then = getattr(self, "_then", None), None
+        if then:
+            then()
+
+    def set_units(self, units, forced):
+        """Units chosen programmatically (reopening a saved case)."""
+        k = self.unit_box.findData(units)
+        if k >= 0:
+            self.unit_box.setCurrentIndex(k)
+        self.force_chk.setChecked(bool(forced))
+        self._apply_units()
+        self.win.tabs[1].units_changed()
 
     def _fill_units(self, auto):
         self.unit_box.blockSignals(True)

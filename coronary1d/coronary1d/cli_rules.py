@@ -50,6 +50,9 @@ def add_arguments(ap):
     g.add_argument("--outlets-json", metavar="PATH",
                    help="write the outlet values this solve uses (one row per terminal) "
                         "to PATH, before the time loop")
+    g.add_argument("--params-json", metavar="PATH",
+                   help="write every solver parameter of this solve (Params, defaults "
+                        "and presets included) to PATH, before the time loop")
     g.add_argument("--setup-only", action="store_true",
                    help="stop before the time loop (with --outlets-json: a preview of "
                         "the outlets; no result is written)")
@@ -158,6 +161,36 @@ def write_outlets(path, a, wk, net, par, p_mean, T, q_total=None, bc_rows=None,
     with open(path, "w") as f:
         json.dump(doc, f, indent=1)
     print(f"outlet values written to {path}")
+
+
+def write_params(a, par):
+    """--params-json: every Params field this solve runs with (defaults, presets,
+    overrides), as JSON. Nothing without the flag."""
+    path = getattr(a, "params_json", None)
+    if not path:
+        return
+    import json
+    with open(path, "w") as f:
+        json.dump(_params_doc(par), f, indent=1)
+    print(f"solver parameters written to {path}")
+
+
+def _params_doc(par):
+    """Params as JSON: numbers, strings, booleans, dicts and lists only."""
+    import dataclasses
+
+    def conv(v):
+        if isinstance(v, dict):
+            return {str(k): conv(x) for k, x in v.items()}
+        if isinstance(v, (list, tuple)):
+            return [conv(x) for x in v]
+        if isinstance(v, (bool, str)) or v is None:
+            return v
+        try:
+            return float(v) if not isinstance(v, int) else v
+        except (TypeError, ValueError):
+            return str(v)
+    return {f.name: conv(getattr(par, f.name)) for f in dataclasses.fields(par)}
 
 
 def waves_all(res, net):

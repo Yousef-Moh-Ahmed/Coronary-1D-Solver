@@ -201,6 +201,7 @@ def main():
     elif bc is None and a.state == "rest":
         from coronary1d.windkessel import calibrate_outlets
         wk = calibrate_outlets(net, par, p_mean, q_total)     # resting outlets, unscaled
+    cli_rules.write_params(a, par)
     if a.outlets_json:
         cli_rules.write_outlets(a.outlets_json, a, wk, net, par, p_mean, T,
                                 None if kim is not None else q_total, bc_rows, kim)

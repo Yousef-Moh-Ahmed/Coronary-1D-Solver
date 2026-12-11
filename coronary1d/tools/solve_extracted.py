@@ -238,6 +238,7 @@ def main():
             wk = calibrate_outlets(net, par, p_mean, qt)
             if a.state == "hyperemia":
                 wk = hyperemic(wk, par)
+        cli_rules.write_params(a, par)
         if a.outlets_json:
             cli_rules.write_outlets(a.outlets_json, a, wk, net, par, p_mean, T,
                                     None if kim is not None else qt, None, kim)
@@ -275,6 +276,7 @@ def main():
             return 2
         print("outlet pairing (1D terminal end node -> BC cap centroid):")
         print("\n".join(pairing_lines(bc_rows)))
+        cli_rules.write_params(a, par)
         if a.outlets_json:
             cli_rules.write_outlets(a.outlets_json, a, wk, net, par, p_mean, T, None,
                                     bc_rows)

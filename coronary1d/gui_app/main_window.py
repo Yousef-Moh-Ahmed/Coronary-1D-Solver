@@ -95,6 +95,8 @@ class MainWindow(QMainWindow):
 
         from .tabs import make_tabs
         self.tabs = make_tabs(self)
+        from .case_actions import CaseManager
+        self.cases = CaseManager(self)
         for t in self.tabs:
             self.settings_panel.add_page(t.settings_page)
             self.info_panel.add_page(t.info_page)
@@ -138,8 +140,11 @@ class MainWindow(QMainWindow):
         for b in (self.saved_btn, self.save_btn, self.saveas_btn):
             b.setCursor(Qt.PointingHandCursor)
             lay.addWidget(b)
-            b.clicked.connect(lambda _=False, w=b.text(): self.log.add(
-                f"'{w}' arrives in Phase 6 (saving cases and the PDF report)", "warn"))
+        self.saved_btn.clicked.connect(lambda: self.cases.saved_cases())
+        self.save_btn.clicked.connect(lambda: self.cases.save())
+        self.saveas_btn.clicked.connect(lambda: self.cases.save_as())
+        self.save_btn.setToolTip("Save into the current case folder (Save as... the first "
+                                 "time)")
         lay.addSpacing(10)
         self.mode_btn = QPushButton()
         self.mode_btn.setToolTip("Switch bright / dark mode")

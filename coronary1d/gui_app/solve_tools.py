@@ -107,6 +107,12 @@ def outlets_path(tree_path, preview=False):
                         f"{stem}_outlets{'_preview' if preview else ''}.json")
 
 
+def params_path(tree_path):
+    """<stem>_params.json: every solver parameter of the last solve (--params-json)."""
+    stem = os.path.splitext(os.path.basename(tree_path))[0]
+    return os.path.join(os.path.dirname(tree_path), f"{stem}_params.json")
+
+
 def _g(x):
     return f"{x:.10g}"
 
