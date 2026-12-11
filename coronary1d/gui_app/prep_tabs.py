@@ -226,6 +226,7 @@ class ImportTab(Tab):
         super().activate()
         v = self.win.view
         v.set_visible("tree", False)
+        v.set_visible("outlet", False)
         v.set_visible("surface", True)
         v.set_opacity("surface", 1.0)
         v.set_pickable("surface", True)
@@ -639,6 +640,7 @@ class ConvertTab(Tab):
     def activate(self):
         super().activate()
         v = self.win.view
+        v.set_visible("outlet", False)
         v.set_visible("demo", False)
         v.set_visible("tree", True)
         v.set_visible("surface", self.stl_chk.isChecked())

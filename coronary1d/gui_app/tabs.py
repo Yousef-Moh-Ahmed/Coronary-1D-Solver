@@ -52,12 +52,6 @@ class Tab:
         pass
 
 
-class SolveTab(Tab):
-    title = "Tree with outlets"
-    footer = "Click a segment to see its name and values"
-    phase = "Phase 4"
-
-
 class ResultsTab(Tab):
     title = "Tree coloured by FFR"
     phase = "Phase 5"
@@ -76,4 +70,5 @@ class ResultsTab(Tab):
 
 def make_tabs(win):
     from .prep_tabs import ConvertTab, ImportTab
+    from .solve_tab import SolveTab
     return [ImportTab(win), ConvertTab(win), SolveTab(win), ResultsTab(win)]

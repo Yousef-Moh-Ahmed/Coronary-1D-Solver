@@ -184,6 +184,16 @@ class View3D(QFrame):
         nf.Update()
         return self._add(name, nf.GetOutput(), color, 1.0, role, opacity, lines=False)
 
+    def add_sphere(self, name, center, radius, color, role="outlet"):
+        from vtkmodules.vtkFiltersSources import vtkSphereSource
+        sp = vtkSphereSource()
+        sp.SetCenter(*[float(c) for c in center])
+        sp.SetRadius(float(radius))
+        sp.SetThetaResolution(16)
+        sp.SetPhiResolution(12)
+        sp.Update()
+        return self._add(name, sp.GetOutput(), color, 1.0, role, 1.0, lines=False)
+
     def set_opacity(self, role, opacity):
         for d in self.actors.values():
             if d["role"] == role:

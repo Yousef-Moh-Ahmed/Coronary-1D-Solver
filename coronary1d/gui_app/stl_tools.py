@@ -209,13 +209,17 @@ def load_tree(path):
     return meta, segs
 
 
+# files written next to a tree that are not trees
+SIDE_FILES = ("_graph.json", "_ffr.json", "_inlet.json", "_outlets.json",
+              "_outlets_preview.json", "_territories.json")
+
+
 def saved_trees(out_dir=TREES_DIR):
     """Tree JSONs written by this GUI (newest first), without the _graph side files."""
     if not os.path.isdir(out_dir):
         return []
     out = [os.path.join(out_dir, f) for f in os.listdir(out_dir)
-           if f.endswith(".json") and not f.endswith(("_graph.json", "_ffr.json",
-                                                       "_inlet.json"))]
+           if f.endswith(".json") and not f.endswith(SIDE_FILES)]
     return sorted(out, key=os.path.getmtime, reverse=True)
 
 

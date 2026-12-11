@@ -201,6 +201,12 @@ def main():
     elif bc is None and a.state == "rest":
         from coronary1d.windkessel import calibrate_outlets
         wk = calibrate_outlets(net, par, p_mean, q_total)     # resting outlets, unscaled
+    if a.outlets_json:
+        cli_rules.write_outlets(a.outlets_json, a, wk, net, par, p_mean, T,
+                                None if kim is not None else q_total, bc_rows, kim)
+    if a.setup_only:
+        print("setup only (--setup-only): stopping before the time loop; no result")
+        return 0
     print("numerics: " + ("Params defaults (--legacy-numerics)" if a.legacy_numerics else
                           "3D-validated for extracted geometry (params.MEASURED_GEOMETRY)"))
     if inlet:

@@ -47,6 +47,12 @@ def add_arguments(ap):
                    help="print PROGRESS lines and stream the solver output live")
     g.add_argument("--waves-all-cycles", action="store_true",
                    help="write every cycle's inlet/outlet waveforms ('waves_all')")
+    g.add_argument("--outlets-json", metavar="PATH",
+                   help="write the outlet values this solve uses (one row per terminal) "
+                        "to PATH, before the time loop")
+    g.add_argument("--setup-only", action="store_true",
+                   help="stop before the time loop (with --outlets-json: a preview of "
+                        "the outlets; no result is written)")
 
 
 def kim_inputs(a):
@@ -115,6 +121,43 @@ def result_keys(a, par, kim=None):
         out["hyperemia_factor_applied"] = (None if a.state == "rest"
                                            else par.hyperemia_factor)
     return out
+
+
+def write_outlets(path, a, wk, net, par, p_mean, T, q_total=None, bc_rows=None,
+                  kim=None):
+    """--outlets-json: the outlet values handed to the time loop, per terminal vessel.
+    Coronary outlets: Ra, Ram, Rv [Pa.s/m3], Ca, Cim [m3/Pa], pim_scale; RCR outlets: R1,
+    R2 [Pa.s/m3], C [m3/Pa]. Writes nothing else and changes nothing."""
+    import json
+    import os
+    from .params import MMHG
+    keys = ("Ra", "Ram", "Rv", "Ca", "Cim", "pim_scale", "R1", "R2", "C", "Rtot",
+            "territory", "cap", "hyperemia_achieved")
+    rows = {}
+    for s in net.terminals:
+        d = wk[s]
+        e = {k: (d[k] if isinstance(d[k], str) else float(d[k]))
+             for k in keys if k in d and d[k] is not None}
+        if "Q_rest" in d:
+            e["Q_rest_ml_s"] = float(d["Q_rest"]) * 1e6
+        rows[net.segs[s].vessel] = e
+    doc = {"outlet_model": par.outlet_model,
+           "outlet_rule": ("case_bc" if bc_rows is not None else a.outlet_rule),
+           "state": (None if bc_rows is not None else a.state),
+           "hyperemia_factor": float(par.hyperemia_factor),
+           "p_mean_mmhg": float(p_mean / MMHG), "period_s": float(T),
+           "p_venous_mmhg": float(par.p_venous_mmhg),
+           "q_total_rest_ml_s": (None if q_total is None else float(q_total) * 1e6),
+           "outlets": rows}
+    if kim is not None:
+        doc["territories"] = {k: dict(v) for k, v in kim[1]["territories"].items()}
+    if bc_rows is not None:
+        doc["bc_pairing"] = [{k: e[k] for k in ("vessel", "cap", "distance_mm",
+                                                "limit_mm", "ok")} for e in bc_rows]
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path, "w") as f:
+        json.dump(doc, f, indent=1)
+    print(f"outlet values written to {path}")
 
 
 def waves_all(res, net):

@@ -205,7 +205,7 @@ def main():
     bc_rows = None
     kim = None
     new_path = (a.outlet_rule != "default" or a.state == "rest" or a.progress
-                or a.waves_all_cycles)
+                or a.waves_all_cycles or a.outlets_json or a.setup_only)
     if bc is None and not new_path:
         case = run_case(V, par, pressure_csv=inlet["path"] if inlet else None,
                         q_total=qt, do_rest=False, verbose=True)
@@ -238,6 +238,12 @@ def main():
             wk = calibrate_outlets(net, par, p_mean, qt)
             if a.state == "hyperemia":
                 wk = hyperemic(wk, par)
+        if a.outlets_json:
+            cli_rules.write_outlets(a.outlets_json, a, wk, net, par, p_mean, T,
+                                    None if kim is not None else qt, None, kim)
+        if a.setup_only:
+            print("setup only (--setup-only): stopping before the time loop; no result")
+            return 0
         print(f"  nodes={net.n_nodes}  segments={len(net.segs)}  "
               f"terminals={len(net.terminals)}  junctions={len(net.junctions)}  "
               f"mean Pa={p_mean / MMHG:.1f} mmHg")
@@ -269,6 +275,12 @@ def main():
             return 2
         print("outlet pairing (1D terminal end node -> BC cap centroid):")
         print("\n".join(pairing_lines(bc_rows)))
+        if a.outlets_json:
+            cli_rules.write_outlets(a.outlets_json, a, wk, net, par, p_mean, T, None,
+                                    bc_rows)
+        if a.setup_only:
+            print("setup only (--setup-only): stopping before the time loop; no result")
+            return 0
         print(f"  nodes={net.n_nodes}  segments={len(net.segs)}  "
               f"terminals={len(net.terminals)}  junctions={len(net.junctions)}  "
               f"mean Pa={p_mean / MMHG:.1f} mmHg")
