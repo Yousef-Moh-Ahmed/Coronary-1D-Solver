@@ -149,6 +149,15 @@ QCheckBox::indicator {{ width: 14px; height: 14px; }}
 QTableWidget, QTableView {{ background: {c['panel_bg']}; border: none;
               gridline-color: {c['row_line']}; selection-background-color: {c['row_selected']};
               selection-color: {c['text']}; }}
+QTableWidget {{ outline: 0; }}
+QTableWidget::item {{ padding: 3px 4px; border: none; }}
+QTableWidget::item:selected {{ background: {c['row_selected']}; color: {c['text']}; }}
+QTableWidget#segTable::item:selected {{ background: {c['row_convert_selected']}; }}
+QPushButton#link {{ background: transparent; border: none; color: {c['accent']};
+              padding: 0px; text-align: left; }}
+QPushButton#link:hover {{ text-decoration: underline; }}
+QPushButton#disclosure {{ background: transparent; border: none; color: {c['text2']};
+              padding: 2px 0px; text-align: left; }}
 QHeaderView::section {{ background: {c['panel_bg']}; color: {c['text2']}; border: none;
               border-bottom: 1px solid {c['row_line']}; padding: 6px 6px; }}
 QPlainTextEdit#log {{ background: {c['panel_bg']}; border: none;

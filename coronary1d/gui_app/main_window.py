@@ -102,6 +102,7 @@ class MainWindow(QMainWindow):
         self.apply_theme()
         self._restore_layout()
         self.set_tab(0)
+        self.setAcceptDrops(True)          # drop an .stl anywhere on the window
         self.update_tabs()
         self.log.add("Ready. Appearance settings: " + self.settings.path)
 
@@ -193,6 +194,30 @@ class MainWindow(QMainWindow):
 
     def set_footer(self, html):
         self.view.footer.setText(html)
+
+    # ------------------------------------------------------------------ drag & drop
+    @staticmethod
+    def _dropped_stl(e):
+        md = e.mimeData()
+        if md.hasUrls():
+            for u in md.urls():
+                p = u.toLocalFile()
+                if p.lower().endswith(".stl"):
+                    return p
+        return None
+
+    def dragEnterEvent(self, e):
+        if self._dropped_stl(e):
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        p = self._dropped_stl(e)
+        if p:
+            e.acceptProposedAction()
+            self.open_stl(p)
+
+    def open_stl(self, path):
+        self.tabs[0].load(path)
 
     def _on_pick(self, name):
         self.tabs[self.current].picked(name)

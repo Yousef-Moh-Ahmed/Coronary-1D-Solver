@@ -162,6 +162,43 @@ class View3D(QFrame):
     def add_polydata(self, name, pd, color, role="surface", opacity=1.0):
         return self._add(name, pd, color, 1.0, role, opacity, lines=False)
 
+    def add_mesh(self, name, vertices, faces, color, role="surface", opacity=1.0):
+        """Triangle surface from numpy arrays (vertices (N,3) mm, faces (M,3))."""
+        from vtkmodules.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray
+        v = np.ascontiguousarray(vertices, dtype=np.float64)
+        f = np.asarray(faces, dtype=np.int64)
+        pts = vtkPoints()
+        pts.SetData(numpy_to_vtk(v, deep=True))
+        conn = np.hstack([np.full((len(f), 1), 3, np.int64), f]).ravel()
+        cells = vtkCellArray()
+        cells.SetCells(len(f), numpy_to_vtkIdTypeArray(conn, deep=True))
+        pd = vtkPolyData()
+        pd.SetPoints(pts)
+        pd.SetPolys(cells)
+        from vtkmodules.vtkFiltersCore import vtkPolyDataNormals
+        nf = vtkPolyDataNormals()
+        nf.SetInputData(pd)
+        nf.SplittingOff()
+        nf.ConsistencyOn()           # one orientation per body: no black inside-out patches
+        nf.AutoOrientNormalsOn()     # outward (needs a closed body; harmless otherwise)
+        nf.Update()
+        return self._add(name, nf.GetOutput(), color, 1.0, role, opacity, lines=False)
+
+    def set_opacity(self, role, opacity):
+        for d in self.actors.values():
+            if d["role"] == role:
+                d["opacity"] = opacity
+                d["actor"].GetProperty().SetOpacity(opacity)
+        self.render()
+
+    def set_pickable(self, role, on):
+        for d in self.actors.values():
+            if d["role"] == role:
+                d["actor"].SetPickable(on)
+
+    def has_role(self, role):
+        return any(d["role"] == role for d in self.actors.values())
+
     def _add(self, name, pd, color, width, role, opacity, lines):
         if name in self.actors:
             self.ren.RemoveActor(self.actors.pop(name)["actor"])

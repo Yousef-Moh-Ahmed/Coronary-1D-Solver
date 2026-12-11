@@ -1,4 +1,4 @@
-"""Entry point: python run_gui.py [--demo]  (or python -m gui_app [--demo])."""
+"""Entry point: python run_gui.py [file.stl] [--demo]  (or python -m gui_app ...)."""
 import argparse
 import os
 import sys
@@ -10,6 +10,7 @@ if HERE not in sys.path:
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("stl", nargs="?", help="STL to open at start-up")
     ap.add_argument("--demo", action="store_true",
                     help="unlock all tabs and show test tools (sample tree, test job)")
     ap.add_argument("--screenshot", metavar="PNG",
@@ -22,6 +23,8 @@ def main(argv=None):
     from gui_app.main_window import MainWindow
     w = MainWindow(demo=a.demo)
     w.show()
+    if a.stl:
+        QTimer.singleShot(300, lambda: w.open_stl(a.stl))
     if a.screenshot:
         def shot():
             w.grab().save(a.screenshot)       # widgets; the VTK area is grabbed by Qt too

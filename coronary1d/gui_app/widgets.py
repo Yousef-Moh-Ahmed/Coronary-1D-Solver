@@ -182,8 +182,10 @@ class LogPanel(Card):
 
 def _classify(line):
     s = line.strip().lower()
+    # 'rejected' alone is not an error: the converter logs "(5 rejected: no tube
+    # behind them)" for candidate vessel ends it correctly turned down
     if s.startswith(("traceback", "error", "⚠ refused", "result invalid")) or \
-            " error:" in s or "refused" in s or "failed" in s or "rejected" in s:
+            " error:" in s or "refused" in s or "failed" in s:
         return "error"
     if "warning" in s or s.startswith(("!", "⚠")) or "<--" in s:
         return "warn"
