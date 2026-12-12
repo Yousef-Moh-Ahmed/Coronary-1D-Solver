@@ -18,6 +18,7 @@ from vtkmodules.vtkRenderingCore import (vtkActor, vtkCellPicker, vtkPolyDataMap
                                          vtkRenderer)
 
 CLICK_PX = 4          # a press-release closer than this is a click, not a drag
+HIGHLIGHT_COLOR = "#ff4fd8"   # every highlighted tree line, whatever its own colour (purple)
 
 
 class _Style(vtkInteractorStyleTrackballCamera):
@@ -251,7 +252,7 @@ class View3D(QFrame):
         d = self.actors[name]
         pr = d["actor"].GetProperty()
         sel = name == self.selected and d["lines"]
-        col = self.theme.color("selection") if sel and self.select_recolors else d["color"]
+        col = HIGHLIGHT_COLOR if sel and self.select_recolors else d["color"]
         from PySide6.QtGui import QColor
         q = QColor(col)
         pr.SetColor(q.redF(), q.greenF(), q.blueF())

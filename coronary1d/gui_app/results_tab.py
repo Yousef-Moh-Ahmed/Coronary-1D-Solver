@@ -255,7 +255,6 @@ class ResultsTab(Tab):
             v.add_page(self.wave)
         for role in ("demo", "surface", "tree", "outlet"):
             v.set_visible(role, False)
-        v.select_recolors = False
         self._draw()
         v.set_visible("ffr", True)
         sel = self._selected_name()
@@ -265,7 +264,6 @@ class ResultsTab(Tab):
     def deactivate(self):
         v = self.win.view
         v.set_visible("ffr", False)
-        v.select_recolors = True
         v.highlight(None)
         v.show_page(None)
         v.hint.show()
