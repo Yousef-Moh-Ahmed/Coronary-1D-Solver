@@ -35,6 +35,12 @@ def main():
     ap.add_argument("--flow-from-calibre", action="store_true",
                     help="total resting flow from the root vessels' calibre "
                          "(van der Giessen 2011) instead of --q-per-terminal x terminals")
+    ap.add_argument("--flow-from-co", type=float, nargs="?", const=5.0, metavar="L_MIN",
+                    help="total flow from cardiac output (Blanco 2018): rest = 4.5%% of "
+                         "CO (default 5 L/min) times the share of the trees present, "
+                         "hyperemic = 2.6 x rest")
+    ap.add_argument("--dominance", choices=("right", "left", "co"), default="right",
+                    help="coronary dominance for --flow-from-co (default right)")
     ap.add_argument("--out-json", help="write per-vessel FFR here (the viewer reads it)")
     ap.add_argument("--outlet", choices=("coronary", "rcr"), default=None,
                     help="outlet model (default params.APP_OUTLET_MODEL = coronary)")
@@ -79,11 +85,13 @@ def main():
             print(f"case BC file rejected: {e}", file=sys.stderr)
             return 2
         ign = [f for f, on in (("--hr", a.hr), ("--bp", a.bp),
-                               ("--flow-from-calibre", a.flow_from_calibre)) if on]
+                               ("--flow-from-calibre", a.flow_from_calibre),
+                               ("--flow-from-co", a.flow_from_co)) if on]
         if ign:
             print(f"{', '.join(ign)} ignored: boundary conditions come from the BC file")
         a.hr = a.bp = None
         a.flow_from_calibre = False
+        a.flow_from_co = None
         a.inlet_csv = bc["inlet"]["path"]
 
     inlet = None
@@ -101,9 +109,22 @@ def main():
     leaves = [v["name"] for v in items
               if not any(w.get("parent") == v["name"] for w in items)]
     roots = [v["name"] for v in items if v.get("parent") is None]
+    if a.flow_from_calibre and a.flow_from_co:
+        print("--flow-from-calibre and --flow-from-co are two flow rules: give one",
+              file=sys.stderr)
+        return 2
     if a.flow_from_calibre:
         from coronary1d.windkessel import rest_flow_from_calibre
         a.q_per_terminal = rest_flow_from_calibre(items) / max(len(leaves), 1)
+    if a.flow_from_co:
+        from coronary1d.windkessel import rest_flow_from_cardiac_output
+        try:
+            q_co, note = rest_flow_from_cardiac_output(items, a.flow_from_co, a.dominance)
+        except ValueError as e:
+            print(f"--flow-from-co: {e}", file=sys.stderr)
+            return 2
+        a.q_per_terminal = q_co / max(len(leaves), 1)
+        print(note)
     qt = a.q_per_terminal * 1e-6 * len(leaves)
     print(f"{os.path.basename(a.tree)}: {len(items)} vessels, {len(roots)} root(s), "
           f"{len(leaves)} terminal(s)")
@@ -127,6 +148,9 @@ def main():
                  **pat)
     from coronary1d.params import APP_OUTLET_MODEL
     par.outlet_model = a.outlet or APP_OUTLET_MODEL
+    if a.flow_from_co:
+        from coronary1d.windkessel import CO_CFR
+        par.hyperemia_factor = 1.0 / CO_CFR
     if a.min_cycles is not None:
         par.min_cycles = a.min_cycles
     if a.max_cycles is not None:

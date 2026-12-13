@@ -56,7 +56,10 @@ def run(cmd, log):
         return subprocess.run(cmd, cwd=ROOT, stdout=fh, stderr=subprocess.STDOUT).returncode
 
 
-def extract_and_solve(data, work, k, force=False):
+FLOW_ARGS = {"calibre": ["--flow-from-calibre"], "co": ["--flow-from-co"]}
+
+
+def extract_and_solve(data, work, k, force=False, rule="calibre", params=()):
     tree = os.path.join(work, f"P{k}.json")
     res = os.path.join(work, f"P{k}_ffr.json")
     if force or not os.path.exists(tree):
@@ -69,7 +72,7 @@ def extract_and_solve(data, work, k, force=False):
     hr, bp = PATIENT[k]
     rc = run([sys.executable, os.path.join(os.path.dirname(ROOT), "coronary1d_rs",
                                            "solve_native.py"), tree,
-              "--flow-from-calibre", "--hr", str(hr), "--bp", bp, "--out-json", res],
+              *FLOW_ARGS[rule], *[f"--param={p}" for p in params], "--hr", str(hr), "--bp", bp, "--out-json", res],
              os.path.join(work, f"P{k}_solve.log"))
     return None if rc in (0, 3) else f"solve failed ({rc})"    # 3 = refused, scored
 
@@ -166,12 +169,22 @@ def main():
     ap.add_argument("--re-extract", action="store_true",
                     help="extract again even if the tree is there")
     ap.add_argument("--score-only", action="store_true")
+    ap.add_argument("--flow-rule", choices=sorted(FLOW_ARGS), default="calibre",
+                    help="calibre (the app's default) or co (cardiac output, Blanco 2018)")
+    ap.add_argument("--param", action="append", default=[], metavar="NAME=VALUE",
+                    help="Params override passed to solve_native.py (experiments)")
+    ap.add_argument("--trees-from", metavar="DIR",
+                    help="reuse extracted P<k>.json trees from this folder (no extraction)")
     a = ap.parse_args()
     os.makedirs(a.work, exist_ok=True)
     if not a.score_only:
         for k in a.patients:
+            if a.trees_from:
+                import shutil
+                shutil.copy(os.path.join(a.trees_from, f"P{k}.json"),
+                            os.path.join(a.work, f"P{k}.json"))
             err = extract_and_solve(os.path.abspath(a.data), os.path.abspath(a.work), k,
-                                    a.re_extract)
+                                    a.re_extract, a.flow_rule, a.param)
             print(f"P{k}: {err or 'ok'}", flush=True)
     score(a.work)
 

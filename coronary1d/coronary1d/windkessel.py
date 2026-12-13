@@ -43,6 +43,54 @@ def rest_flow_from_calibre(items, scale=CALIBRE_FLOW_SCALE):
     return q * scale
 
 
+# Flow from cardiac output (Blanco et al. 2018, Sci Rep 8:17275; Bulant et al. 2017,
+# J Biomech 51:65): resting coronary flow = 4.5% of cardiac output, hyperemic = CFR 2.6
+# times rest, shared between the major arteries by dominance (their Table 3, no ramus),
+# Murray's law below that. The total does not depend on the segmented calibre, which is
+# where the calibre rule's per-patient error comes from.
+CO_FRACTION = 0.045
+CO_CFR = 2.6
+CO_DEFAULT_L_MIN = 5.0
+CO_SHARE = {"right": {"left": 0.82, "right": 0.18},     # LAD+LCx, RCA
+            "left": {"left": 0.90, "right": 0.10},
+            "co": {"left": 0.84, "right": 0.16}}
+
+
+def root_side(name):
+    """'left' (LM/LAD/LCx), 'right' (RCA), or None when the tree is not anatomically
+    named (topological Tree1/Tree2 in an unoriented frame)."""
+    u = name.upper()
+    if u.startswith(("LM", "LAD", "LCX", "LCA")):
+        return "left"
+    if u.startswith("RCA"):
+        return "right"
+    return None
+
+
+def rest_flow_from_cardiac_output(items, co_l_min=CO_DEFAULT_L_MIN, dominance="right"):
+    """(total resting coronary flow in mL/s for the trees in `items`, description).
+
+    0.045*CO for the whole heart, times the share of the trees present: both trees (or
+    two or more unnamed roots, taken as both) get all of it; a lone left or right tree
+    its dominance share. A lone unnamed root cannot be sided and raises ValueError.
+    Pair with hyperemia_factor = 1/CO_CFR so the hyperemic flow is CFR times rest."""
+    roots = [v["name"] for v in items if v.get("parent") is None]
+    sides = {root_side(n) for n in roots}
+    share = CO_SHARE[dominance]
+    if {"left", "right"} <= sides or (None in sides and len(roots) >= 2):
+        f, what = 1.0, "both trees"
+    elif sides == {"left"}:
+        f, what = share["left"], f"left tree only ({dominance}-dominant share)"
+    elif sides == {"right"}:
+        f, what = share["right"], f"right tree only ({dominance}-dominant share)"
+    else:
+        raise ValueError(f"cannot tell which coronary tree {roots} is (unnamed root); "
+                         "extract with the right --coord-system so it is named")
+    q = CO_FRACTION * co_l_min * 1000.0 / 60.0 * f
+    return q, (f"rest flow from cardiac output {co_l_min:g} L/min: {CO_FRACTION:g} x CO "
+               f"x {f:.2f} ({what}) = {q:.2f} mL/s; hyperemic = {CO_CFR:g} x rest")
+
+
 RIGHT_SIDED = ("RCA", "AM", "PDA", "PL", "RV")
 
 

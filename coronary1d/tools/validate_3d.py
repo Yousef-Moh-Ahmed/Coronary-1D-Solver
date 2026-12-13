@@ -383,13 +383,16 @@ def solve_1d(tree, ref, state, mode, params, period, probes, rule="calibre",
         from coronary1d.windkessel import pim_scale_by_side
         par.pim_scale_by_vessel = pim_scale_by_side(items)
     csvp = None
-    if mode == "matched":
+    inlet3d = mode == "predict" and params.get("_inlet3d")
+    if mode == "matched" or inlet3d:
+        # the 3D run's own inlet-cap pressure wave (one cycle, closed)
         csvp = os.path.join(os.path.dirname(tree), f"_pa_{state}.csv")
         with open(csvp, "w") as fh:
             fh.write("time_s,pressure_mmHg\n")
             w = ref["wave"]
             for k, p in enumerate(w + [w[0]]):
                 fh.write(f"{k * period / len(w):.6f},{p:.5f}\n")
+    if mode == "matched":
         f0 = par.hyperemia_factor if hyper else 1.0
         par.terminal_flows = {n: q * 1e-6 * f0 * (scale or {}).get(n, 1.0)
                               for n, (j, q) in tf3.items()}
@@ -397,6 +400,13 @@ def solve_1d(tree, ref, state, mode, params, period, probes, rule="calibre",
     else:
         if rule == "per_terminal":
             qtot = 0.55e-6 * len(leaves)
+        elif rule == "co":
+            # cardiac-output rule (windkessel.rest_flow_from_cardiac_output): CFR 2.6
+            from coronary1d.windkessel import CO_CFR, rest_flow_from_cardiac_output
+            q, _ = rest_flow_from_cardiac_output(
+                items, co_l_min=params.get("_co_l_min", 5.0))
+            qtot = q * 1e-6
+            par.hyperemia_factor = 1.0 / CO_CFR
         else:
             # _calibre_scale REPLACES windkessel.CALIBRE_FLOW_SCALE (leave-one-out runs)
             qtot = rest_flow_from_calibre(
@@ -408,7 +418,9 @@ def solve_1d(tree, ref, state, mode, params, period, probes, rule="calibre",
             par.outlet_model = APP_OUTLET_MODEL
             if par.outlet_model == "coronary" and par.pim_scale_by_vessel is None:
                 par.pim_scale_by_vessel = pim_scale_by_side(items)
-        if patient:                      # exactly what the app does with --hr/--bp
+        if inlet3d:                      # what the app does with --inlet-csv
+            par.p_lv_sys_mmhg = float(max(ref["wave"]))
+        elif patient:                    # exactly what the app does with --hr/--bp
             from coronary1d.params import patient_params
             for k, v in patient_params(patient.get("hr"), patient.get("bp")).items():
                 setattr(par, k, v)
@@ -720,6 +732,9 @@ def main():
                     help="Params defaults instead of params.MEASURED_GEOMETRY")
     ap.add_argument("--param", action="append", default=[],
                     help="Params override, e.g. friction_zeta=2; '_calibre_scale=1.5'")
+    ap.add_argument("--predict-inlet-3d", action="store_true",
+                    help="predict mode: drive the inlet with the 3D run's own inlet "
+                         "pressure wave (as --inlet-csv would) instead of HR/BP")
     ap.add_argument("--generic-patient", action="store_true",
                     help="predict at the app's defaults (120/80 mmHg, 67 bpm) instead "
                          "of the patient's clinical HR and cuff BP")
@@ -747,6 +762,8 @@ def main():
                 params[k] = v
     if a.generic_patient:
         params["_generic_patient"] = True
+    if a.predict_inlet_3d:
+        params["_inlet3d"] = True
     trees = dict(t.split("=", 1) for t in a.tree)
     cases = find_cases(a.vmr) if a.all else a.cases
     if not cases:

@@ -64,6 +64,15 @@ def main():
     ap.add_argument("--flow-from-calibre", action="store_true",
                     help="total resting flow from the root vessels' calibre "
                          "(van der Giessen 2011) instead of --q-per-terminal x terminals")
+    ap.add_argument("--flow-from-co", type=float, nargs="?", const=5.0, metavar="L_MIN",
+                    help="total flow from cardiac output (Blanco 2018): rest = 4.5%% of "
+                         "CO (default 5 L/min) times the share of the trees present, "
+                         "hyperemic = 2.6 x rest")
+    ap.add_argument("--param", action="append", default=[], metavar="NAME=VALUE",
+                    help="Params override for experiments, e.g. friction_zeta=2 "
+                         "(applied after MEASURED_GEOMETRY and the flow rule)")
+    ap.add_argument("--dominance", choices=("right", "left", "co"), default="right",
+                    help="coronary dominance for --flow-from-co (default right)")
     ap.add_argument("--hr", type=float, help="patient heart rate, bpm (default 67)")
     ap.add_argument("--bp", help="patient cuff pressure SYS/DIA mmHg (default 120/80)")
     ap.add_argument("--legacy-numerics", action="store_true",
@@ -110,11 +119,13 @@ def main():
             print(f"case BC file rejected: {e}", file=sys.stderr)
             return 2
         ign = [f for f, on in (("--hr", a.hr), ("--bp", a.bp),
-                               ("--flow-from-calibre", a.flow_from_calibre)) if on]
+                               ("--flow-from-calibre", a.flow_from_calibre),
+                               ("--flow-from-co", a.flow_from_co)) if on]
         if ign:
             print(f"{', '.join(ign)} ignored: boundary conditions come from the BC file")
         a.hr = a.bp = None
         a.flow_from_calibre = False
+        a.flow_from_co = None
         a.inlet_csv = bc["inlet"]["path"]
 
     inlet = None
@@ -128,6 +139,21 @@ def main():
         if a.hr or a.bp:
             print("--hr/--bp ignored: inlet pressure comes from the CSV")
 
+    if a.flow_from_calibre and a.flow_from_co:
+        print("--flow-from-calibre and --flow-from-co are two flow rules: give one",
+              file=sys.stderr)
+        return 2
+    if a.flow_from_co:
+        from coronary1d.windkessel import rest_flow_from_cardiac_output
+        items = json.load(open(a.tree))["vessels"]
+        n_term = sum(1 for v in items if not any(w.get("parent") == v["name"] for w in items))
+        try:
+            q_co, note = rest_flow_from_cardiac_output(items, a.flow_from_co, a.dominance)
+        except ValueError as e:
+            print(f"--flow-from-co: {e}", file=sys.stderr)
+            return 2
+        a.q_per_terminal = q_co / max(n_term, 1)
+        print(note)
     if a.flow_from_calibre:
         from coronary1d.windkessel import rest_flow_from_calibre
         items = json.load(open(a.tree))["vessels"]
@@ -144,6 +170,13 @@ def main():
     else:
         from coronary1d.inlet_csv import params_from_csv
         extra.update(params_from_csv(inlet))
+    if a.flow_from_co:
+        from coronary1d.windkessel import CO_CFR
+        extra["hyperemia_factor"] = 1.0 / CO_CFR
+    for kv in a.param:
+        k, v = kv.split("=", 1)
+        extra[k] = (v == "True") if v in ("True", "False") else float(v)
+        print(f"Params override: {k} = {extra[k]}")
     if a.min_cycles is not None:
         extra["min_cycles"] = a.min_cycles
     if a.max_cycles is not None:

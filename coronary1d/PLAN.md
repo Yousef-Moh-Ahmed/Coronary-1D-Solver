@@ -13,7 +13,75 @@ pulsatility fix (see §3, *Intuition 3*).
 history that got here; their "Status" tables were written 2026-12-03 and several rows
 have since been closed (geometry extraction, real-anatomy runs, coronary outlet, speed).
 
-### Session 2026-12-07 (b) — 14-patient 3D cohort, invasive FFR, consolidation (READ FIRST)
+### Session 2026-12-11 (c) — flow from cardiac output (Blanco et al. 2018) — READ FIRST
+
+Tests open item 1 below ("hyperemic flow is the dominant error") with the flow rule of
+Blanco et al. 2018 (Sci Rep 8:17275; Bulant 2017 J Biomech 51:65): rest = 4.5% of
+cardiac output, hyperemic = CFR 2.6 x rest, a lone tree gets its dominance share (right-
+dominant: left 82%, RCA 18%), Murray below. CO fixed at 5 L/min: the papers' CO formula
+(de Simone 1999) is paywalled, and CO = HR x 70 mL was WORSE on the cohort (log spread
+0.49 vs 0.32; children with high HR). Code: `windkessel.rest_flow_from_cardiac_output`,
+`--flow-from-co [L/min]` / `--dominance` in solve_native.py and solve_extracted.py,
+`--rules co` in validate_3d.py, `--flow-rule co` in benchmark_ffr.py, a "flow" choice in
+the viewer (default still "vessel size"). Native == Python 4.8e-14 (benchmark P3).
+Also new, for experiments: `--param NAME=VALUE` in solve_native.py and benchmark_ffr.py.
+
+3D total hyperemic flow vs each rule (14 patients): calibre median 0.91x, log-sd 0.49,
+range 0.45-2.56x; CO 5 L/min 0.95x, log-sd 0.32, range 0.66-2.14x.
+
+**3D cohort, hyperemic median / mean |FFR error|, the SAME 12 patients for every row**
+(0173 and 0176 excluded: invalid in some variants):
+
+| variant | median | mean | calls right |
+|---|---|---|---|
+| matched (3D flows), zeta 9 | 0.030 | 0.039 | 219/252 |
+| matched, zeta 6 | 0.035 | 0.044 | 213/252 |
+| matched, zeta 2 | 0.070 | 0.075 | 178/252 |
+| predict calibre, zeta 9 (app default) | 0.054 | 0.057 | 204/252 |
+| **predict CO, zeta 9** | **0.047** | **0.051** | **211/252** |
+| predict CO, zeta 6 | 0.037 | 0.049 | 210/252 |
+| predict CO, zeta 2 | 0.052 | 0.062 | 199/252 |
+
+Rest (not used for FFR) is worse with CO: 0.041 vs 0.030 (CO over-flows rest +13%).
+
+**svCoronaryNormal** (healthy, must stay 0/16 <= 0.80): calibre min 0.833, CO 0.873
+(zeta 9), 0.933 (zeta 2). Passes.
+
+**Invasive benchmark, 14 sites** (same trees for every row; P4 is now scored because the
+mass guard can no longer fire, see the jana follow-ups):
+
+| variant | mean diff | MAD | correct side | positives | negatives right |
+|---|---|---|---|---|---|
+| calibre, zeta 9 (app default) | +0.100 | 0.100 | 12/14 | 0/2 | 12/12 |
+| **CO, zeta 9** | -0.067 | 0.090 | 8/14 | **2/2** | 6/12 |
+| CO, zeta 6 | -0.047 | 0.078 | 9/14 | 2/2 | 7/12 |
+| CO, zeta 2 | -0.017 | 0.067 | 11/14 | 2/2 | 9/12 |
+| paper M1 (1D) / M2 (3D) | +0.018 / +0.013 | 0.065 / 0.106 | 10 / 8 | 1/2 / 1/2 | 9 / 7 |
+
+Delivered hyperemic inflow on the benchmark: calibre 35-309 mL/min, CO 288-498 on the
+left trees and 96 on P3's lone RCA (M1 used 325-454). **Flow was the reason no lesion was found**: with realistic flow both
+positives (P7 0.75, P10 0.72) read positive.
+
+**Decisions:**
+- **zeta stays 9.** zeta 2 wins the benchmark only by cancelling errors: with the 3D flows
+  imposed it doubles the error (0.030 -> 0.070). The paper's friction term is
+  2*varpi*pi*mu*U/rho, so its varpi 11 IS our zeta 9; its 3D-fitted 0.74*11 is zeta ~6, which
+  here is slightly worse with matched flows (0.035) and made 0173 invalid.
+- CO is NOT yet the viewer default: it reads the benchmark's grey-zone negatives
+  (invasive 0.81-0.84) 0.05-0.2 too low. Not extraction: our radii are 1.11x the
+  benchmark's own centerline radii (P1-P10), i.e. wider, not narrower. ~60% of each
+  drop is distributed (friction + taper), the rest lumped lesions (11-32 detected per
+  patient on these CT surfaces). P7 LAD reads 0.51 (invasive 0.75, 3D M2 0.91).
+
+**Open, in order:**
+1. Benchmark over-reading at realistic flow. NOT the lumped mild "lesions": CO with
+   sten_min_dr 0.20 gave mean diff -0.068 (vs -0.067) -- a narrowing below threshold
+   still loses its pressure through PDE friction. Remaining candidates: diseased-patient
+   CFR below 2.6 (microvascular disease), and friction on long ~1 mm CT vessels. Judge
+   on the cohort first, then the benchmark; do not tune on 14 sites.
+2. Then decide the viewer default (CO vs vessel size).
+
+### Session 2026-12-07 (b) — 14-patient 3D cohort, invasive FFR, consolidation
 
 **Validation in two tiers, both reproducible:**
 - `tools/validate_3d.py --all`: every downloaded VMR 3D result (14 Kawasaki FSI

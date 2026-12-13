@@ -75,6 +75,12 @@ def decimate(a, n):
     return a if len(a) <= n else a[np.linspace(0, len(a) - 1, n).astype(int)]
 
 
+
+# Flow rule for "Solve FFR" (ignored with case BCs, which carry their own resistances).
+FLOW_RULES = ("vessel size", "cardiac output", "per terminal")
+FLOW_ARGS = {"vessel size": ["--flow-from-calibre"], "cardiac output": ["--flow-from-co"],
+             "per terminal": []}
+
 class Viewer(BASE):
     TO_MM = {"mm": 1.0, "cm": 10.0, "m": 1000.0}
 
@@ -98,7 +104,12 @@ class Viewer(BASE):
         # coronary flow on VMR 0171/0069 (calibre 0.57-0.83x); with the 3D-matched
         # friction that over-flow read normal distal vessels as diseased
         # (tools/validate_3d.py has the multi-patient numbers).
-        self.calibre_flow = tk.BooleanVar(value=True)
+        # "cardiac output" (Blanco 2018): total = 4.5% of a 5 L/min cardiac output times
+        # the share of the trees present, hyperemia CFR 2.6. On the 14-patient 3D cohort
+        # it beat vessel size (hyperemic median |e| 0.054 -> 0.047, same 12 patients) and
+        # found both invasive positives on the Carson benchmark (0/2 before), but called
+        # 6 of 12 negatives positive there; see PLAN.md before making it the default.
+        self.flow_rule = tk.StringVar(value=FLOW_RULES[0])
         # patient inputs; empty = generic 120/80 mmHg at 67 bpm
         self.hr = tk.StringVar(value="")
         self.bp = tk.StringVar(value="")
@@ -189,8 +200,9 @@ class Viewer(BASE):
         # ~3x faster by skipping the 17-sections-per-point tangent search. Off by default:
         # it moved round-trip FFR on examples_tree_1/LAD from 0.3430 to 0.4685.
         ttk.Checkbutton(ctl, text="fast preview", variable=self.fast).pack(side="left")
-        ttk.Checkbutton(ctl, text="flow from vessel size",
-                        variable=self.calibre_flow).pack(side="left")
+        ttk.Label(ctl, text="flow").pack(side="left", padx=(8, 2))
+        ttk.Combobox(ctl, textvariable=self.flow_rule, values=FLOW_RULES, width=14,
+                     state="readonly").pack(side="left")
         ttk.Label(ctl, text="HR").pack(side="left", padx=(8, 2))
         self.hr_entry = ttk.Entry(ctl, textvariable=self.hr, width=4)
         self.hr_entry.pack(side="left")
@@ -738,8 +750,8 @@ class Viewer(BASE):
         out = os.path.join(ROOT, "trees", f"_v_{self._stem()}_ffr.json")
         cmd = ([PY, script, os.path.join(ROOT, "trees", f"_v_{self._stem()}.json"),
                 "--out-json", out]
-               + (["--flow-from-calibre"] if self.calibre_flow.get()
-                  and self.case_bc is None else []) + pat)
+               + (FLOW_ARGS[self.flow_rule.get()] if self.case_bc is None else [])
+               + pat)
         # Never solve with an inlet other than the one loaded: check the command itself.
         want = self._inlet_request()
         flags = {"bc_json": "--bc-json", "inlet_csv": "--inlet-csv"}
