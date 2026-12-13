@@ -69,3 +69,16 @@ def test_solve_native_refuses_two_flow_rules(tmp_path):
     r = subprocess.run([sys.executable, exe, str(tree), "--flow-from-calibre",
                         "--flow-from-co"], capture_output=True, text=True)
     assert r.returncode == 2 and "give one" in r.stderr
+
+
+@pytest.mark.parametrize("exe", [os.path.join(HERE, "..", "..", "coronary1d_rs",
+                                              "solve_native.py"),
+                                 os.path.join(HERE, "..", "tools", "solve_extracted.py")])
+def test_co_rule_refused_with_kim_outlet_rule(exe, tmp_path):
+    """The Kim rule computes its own flow; --flow-from-co would also change its hyperemia."""
+    tree = tmp_path / "t.json"
+    tree.write_text(json.dumps({"vessels": [dict(name="LM", parent=None, length_cm=2.0,
+                                                 r0_cm=0.2, r_end_cm=0.18)]}))
+    r = subprocess.run([sys.executable, exe, str(tree), "--flow-from-co",
+                        "--outlet-rule", "ansys_kim2010"], capture_output=True, text=True)
+    assert r.returncode == 2 and "ansys_kim2010" in r.stderr, r.stderr

@@ -119,6 +119,11 @@ def main():
         print("--flow-from-calibre and --flow-from-co are two flow rules: give one",
               file=sys.stderr)
         return 2
+    if a.flow_from_co and a.outlet_rule == "ansys_kim2010":
+        # it would also set hyperemia_factor, silently changing the Kim rule's hyperemia
+        print("--flow-from-co cannot be combined with --outlet-rule ansys_kim2010 (that rule "
+              "sets its own flow from cardiac output: use --co-l-min)", file=sys.stderr)
+        return 2
     if a.flow_from_calibre:
         from coronary1d.windkessel import rest_flow_from_calibre
         a.q_per_terminal = rest_flow_from_calibre(items) / max(len(leaves), 1)

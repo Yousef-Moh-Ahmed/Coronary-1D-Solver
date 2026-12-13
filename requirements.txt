@@ -14,6 +14,10 @@ shapely
 # Real-anatomy / 3D comparison (tools/vmr_*.py, compare_3d.py, ../coronary1d_rs/sv_waveforms.py)
 vtk
 
+# Desktop GUI (gui_app/, run_gui.py): window and PDF report
+PySide6
+reportlab
+
 # Optional
 pypdf            # tools/extract_pdf.py
 tkinterdnd2      # drag-and-drop in stl_viewer.py (the Open... button works without it)
