@@ -3,6 +3,8 @@ scene or another page (waveform plots, Phase 5), and a one-line footer.
 
 Mouse: left-drag rotates, wheel zooms, right-drag pans (middle-drag pans too). A left
 click without dragging picks the object under the cursor and emits picked(name)."""
+import sys
+
 import numpy as np
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QStackedWidget,
@@ -79,6 +81,11 @@ class View3D(QFrame):
         lay.addLayout(head)
         self.stack = QStackedWidget()
         self.vtk = QVTKRenderWindowInteractor(self)
+        if sys.platform == "darwin":
+            # macOS (Qt 6.12, VTK 9.7): with WA_PaintOnScreen every Render() inside
+            # paintEvent posts a new paint event -- ~2000 paints/s, the event loop never
+            # gets a turn and the window never appears. Measured off: 4 paints in 5 s.
+            self.vtk.setAttribute(Qt.WidgetAttribute.WA_PaintOnScreen, False)
         self.ren = vtkRenderer()
         self.vtk.GetRenderWindow().AddRenderer(self.ren)
         self.iren = self.vtk.GetRenderWindow().GetInteractor()

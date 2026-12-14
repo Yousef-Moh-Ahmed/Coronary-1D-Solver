@@ -82,6 +82,11 @@ class _Worker(QThread):
         super().__init__(parent)
         self.fn = fn
         self.cancelled = False
+        # QThread's default stack is the platform's: 512 kB on macOS. Python 3.14 checks
+        # the C stack, and the first `import trimesh` (trimesh -> scipy -> numpy.f2py ->
+        # charset_normalizer) on such a thread failed with "RecursionError: Stack overflow
+        # (used 501 kB)". 16 MiB is what CPython gives its own threads on macOS.
+        self.setStackSize(16 * 1024 * 1024)
 
     def run(self):
         try:

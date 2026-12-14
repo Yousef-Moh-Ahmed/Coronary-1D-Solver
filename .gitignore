@@ -2,8 +2,12 @@
 coronary1d_rs/target/
 __pycache__/
 .pytest_cache/
-.venv/
+.venv*
 *.pyc
+.DS_Store
+
+# desktop app (gui_app) working folder: converted trees and saved cases
+coronary1d/trees/gui/
 
 # invasive-FFR benchmark download (no stated licence; see DATA.md)
 ffr_benchmark/

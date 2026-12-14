@@ -7,13 +7,61 @@ pulsatility fix (see §3, *Intuition 3*).
 
 ---
 
-## 0. Where to pick up — handoff, 2026-12-07
+## 0. Where to pick up — handoff, updated 2026-12-14
 
 **Read this section first.** It is the current state. Sections 1–6 below are the
 history that got here; their "Status" tables were written 2026-12-03 and several rows
 have since been closed (geometry extraction, real-anatomy runs, coronary outlet, speed).
 
-### Session 2026-12-11 (c) — flow from cardiac output (Blanco et al. 2018) — READ FIRST
+### CHECKPOINT 2026-12-14 — start here (tag `checkpoint-2026-12-14`)
+
+**State.** Everything below is merged on `validation-and-benchmark`: the cardiac-output
+flow rule (12-11 c), jana's commits up to the Qt desktop app `gui_app` (Phases 1-6), and
+the follow-up guard (`--flow-from-co` refused with `--outlet-rule ansys_kim2010`). Full
+suite at this checkpoint: **202 passed, 1 skipped** (`pypdf` not installed), 7 min.
+
+**Added at this checkpoint:**
+- **macOS fixes for `gui_app`** (both reproduced, both would hit every Mac):
+  `view3d.py` turns off `WA_PaintOnScreen` on darwin (with it, every VTK `Render()` in
+  `paintEvent` posted a new paint: ~2000 paints/s, the window never appeared; off: 4
+  paints in 5 s). `jobs.py` gives worker `QThread`s a 16 MiB stack (macOS default is
+  512 kB; Python 3.14 raised "RecursionError: Stack overflow" importing trimesh, so no
+  STL could be opened).
+- **Reports** in `../docs/reports/` (PDFs + `scripts/`, see its README): three test
+  reports (VMR with BC files, VMR without, Carson invasive), the full progress report,
+  a plain-language summary, and an errors-and-fixes summary.
+- `.gitignore`: `.venv*` (a moved-aside `.venv.old` must not be committed),
+  `.DS_Store`, and the desktop app's working folder `trees/gui/`.
+
+**Environment note (macOS + iCloud Desktop).** iCloud re-applies the hidden flag to
+files inside dot-folders ~20 s after it is cleared, and Qt skips hidden plugin files
+("Could not find the Qt platform plugin cocoa"). Keep the venv OUTSIDE iCloud and
+symlink it: `coronary1d/.venv -> ~/venvs/coronary1d`.
+
+**Windows hand-out package** (built outside the repo, 19 MB): only what the app needs --
+`coronary1d/{coronary1d,gui_app,stlprep,run_gui.py}`, `coronary1d/tools/{preprocess_stl,
+solve_extracted}.py`, `coronary1d/stl/{vmr0171,vmr0250,rca44}.stl` (+ rca44_truth.json,
+VMR-LICENSE), `coronary1d_rs/{src,Cargo.toml,Cargo.lock,bridge.py,solve_native.py}` (no
+`target/`: built on the laptop by `build_solver.bat`; without it the app falls back to
+the Python solver, same FFR), the PDFs, pinned `requirements.txt`, `setup.bat`,
+`run_app.bat` (refuses to run from inside a ZIP: Windows unpacks to Temp and the venv is
+lost), `README.txt`. Checked on macOS from the copy: convert rca44, Python and native
+solve agree to 1e-14, app starts. **Not yet run on Windows.**
+
+**Open, in order** (details in 12-11 c and the jana follow-ups below):
+1. **Hyperemic flow** -- the dominant error. Calibre flow misses both invasive positives
+   (bias +0.100); CO finds 2/2 but over-reads 6/12 grey-zone negatives (bias -0.067).
+   Candidates: CFR < 2.6 in diseased patients; friction on long ~1 mm CT vessels. Judge on
+   the 3D cohort first, then the benchmark; never tune on 14 sites.
+2. Choose the app default flow rule (calibre / CO / Kim), and add CO to `gui_app`
+   (today only in `stl_viewer.py` and the CLI).
+3. Geometry-based validity check: the mass guard cannot fire after the end-flux fix
+   (benchmark P4 reads 0.995 vs invasive 0.82 with no warning).
+4. Tests for jana's case-BC / inlet-CSV / parallel slicing; a reproducible SimVascular
+   case (the local 0066 case JSONs lack their CSVs).
+5. Run the Windows package on a real Windows machine.
+
+### Session 2026-12-11 (c) — flow from cardiac output (Blanco et al. 2018)
 
 Tests open item 1 below ("hyperemic flow is the dominant error") with the flow rule of
 Blanco et al. 2018 (Sci Rep 8:17275; Bulant 2017 J Biomech 51:65): rest = 4.5% of
